@@ -1,0 +1,406 @@
+module invite_manager uses { cache, crypto, env, fs, net, rand, secret.expose }
+import bm_odm.odm;
+import bm_base64.codec;
+import ledger_core;
+import models;
+import auth_models;
+import store;
+import store_read;
+
+@intent("Sanitize optional invite note by removing control bytes, trimming whitespace, and capping length to 120 UTF-8 bytes")
+pub fn sanitize_invite_note(note_opt: Option<Str>) -> Str {
+    let raw = match note_opt { .Some(s) => s, .None => "" };
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < raw.len() {
+        let b = raw.byte_at(i).unwrap_or(-1);
+        if b >= 32 && b != 127 { sb.push(raw.slice(i, i + 1)); }
+        i = i + 1;
+    }
+    let trimmed = sb.finish().trim();
+    if trimmed.len() <= 120 { return trimmed; }
+    var end = 120;
+    while end > 0 {
+        let cb = trimmed.byte_at(end).unwrap_or(0);
+        if cb >= 128 && cb < 192 { end = end - 1; } else { return trimmed.slice(0, end); }
+    }
+    return trimmed.slice(0, 120);
+}
+
+@intent("Return a standard invalid InvitePreviewOut response without disclosing record details")
+fn invalid_invite_preview() -> InvitePreviewOut {
+    return InvitePreviewOut { valid: false, status: "invalid", invite_id: "", inviter_handle: "", note: "" };
+}
+
+@intent("Copy an AccountDoc with updated invited_by attribution while leaving all balances untouched")
+fn with_invited_by(acc: AccountDoc, inviter_handle: Str, now_ms: TimestampMs) -> AccountDoc {
+    return AccountDoc {
+        account_id: acc.account_id, handle: acc.handle, checking_cents: acc.checking_cents,
+        savings_cents: acc.savings_cents, merchant_paid_cents: acc.merchant_paid_cents,
+        net_p2p_received_cents: acc.net_p2p_received_cents, checking_usd: acc.checking_usd,
+        savings_usd: acc.savings_usd, invite_bonus_tier: acc.invite_bonus_tier,
+        invited_by: "@" + inviter_handle, created_at_ms: acc.created_at_ms, updated_at_ms: now_ms,
+    };
+}
+
+@intent("Copy an inviter AccountDoc incrementing invite_bonus_tier without altering balances")
+fn with_bumped_invite_tier(inviter: AccountDoc, now_ms: TimestampMs) -> AccountDoc {
+    return AccountDoc {
+        account_id: inviter.account_id, handle: inviter.handle, checking_cents: inviter.checking_cents,
+        savings_cents: inviter.savings_cents, merchant_paid_cents: inviter.merchant_paid_cents,
+        net_p2p_received_cents: inviter.net_p2p_received_cents, checking_usd: inviter.checking_usd,
+        savings_usd: inviter.savings_usd, invite_bonus_tier: inviter.invite_bonus_tier + 1,
+        invited_by: inviter.invited_by, created_at_ms: inviter.created_at_ms, updated_at_ms: now_ms,
+    };
+}
+
+@intent("Update or initialize an AuthProfileDoc with inviter attribution while preserving Google identity fields")
+fn build_attributed_profile(
+    prof_opt: Option<OdmDoc<AuthProfileDoc>>,
+    acc_id: DocId,
+    inviter_id: Str,
+    inviter_handle: Str,
+    now_ms: TimestampMs,
+) -> AuthProfileDoc {
+    return match prof_opt {
+        .Some(pd) => AuthProfileDoc {
+            account_id: pd.data.account_id, auth_provider: pd.data.auth_provider,
+            google_uid: pd.data.google_uid, email: pd.data.email, display_name: pd.data.display_name,
+            avatar_url: pd.data.avatar_url, invited_by_account_id: inviter_id,
+            invited_by_handle: inviter_handle, created_at_ms: pd.data.created_at_ms, updated_at_ms: now_ms,
+        },
+        .None => guest_auth_profile(acc_id, inviter_id, inviter_handle, now_ms),
+    };
+}
+
+@intent("Extract note, status, and timestamps from an optional InviteMetaDoc with legacy InviteDoc fallback")
+fn meta_fields_or_default(meta_opt: Option<OdmDoc<InviteMetaDoc>>, inv: InviteDoc) -> InviteMetaDoc {
+    return match meta_opt {
+        .Some(md) => md.data,
+        .None => InviteMetaDoc {
+            invite_id: inv.invite_id, inviter_account_id: inv.inviter_account_id,
+            inviter_handle: inv.inviter_handle, note: "",
+            status: if inv.claimed { "claimed" } else { "pending" },
+            claimed_by_account_id: inv.claimed_by_account_id, claimed_by_handle: "",
+            created_at_ms: inv.created_at_ms,
+            updated_at_ms: if inv.claimed_at_ms > 0 { inv.claimed_at_ms } else { inv.created_at_ms },
+        },
+    };
+}
+
+@intent("Create a managed single-use HMAC-signed invite together with its InviteMetaDoc atomically")
+pub fn create_managed_invite(
+    db: OdmDb,
+    account_id: Str,
+    note_opt: Option<Str>,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> Result<InviteItemView, Str> {
+    let acc = match get_account(db, account_id)? {
+        .Some(a) => a,
+        .None => { return .Err("E_ODM_NOT_FOUND: inviter account not found"); },
+    };
+    let inv_id = odm_new_id();
+    let sig = sign_invite_payload(sk, inv_id + "|" + acc.account_id);
+    let token = base64_encode_url_str(inv_id + "." + sig);
+    let note = sanitize_invite_note(note_opt);
+    let inv = InviteDoc {
+        invite_id: inv_id, inviter_account_id: acc.account_id, inviter_handle: acc.handle,
+        token: token, claimed: false, claimed_by_account_id: "", created_at_ms: now_ms, claimed_at_ms: 0,
+    };
+    let meta = InviteMetaDoc {
+        invite_id: inv_id, inviter_account_id: acc.account_id, inviter_handle: acc.handle,
+        note: note, status: "pending", claimed_by_account_id: "", claimed_by_handle: "",
+        created_at_ms: now_ms, updated_at_ms: now_ms,
+    };
+    odm_commit_writes(db, [
+        odm_write_create<InviteDoc>(invites_col(), inv_id, inv),
+        odm_write_create<InviteMetaDoc>(invite_meta_col(), inv_id, meta),
+    ])?;
+    return .Ok(InviteItemView {
+        invite_id: inv_id, token: token, invite_url: "/invite/" + token, note: note,
+        status: "pending", claimed_by_handle: "", created_at_ms: now_ms, updated_at_ms: now_ms,
+    });
+}
+
+@intent("Preview an invite token without mutating state, validating token format, signature, and lifecycle status")
+pub fn preview_invite_token(db: OdmDb, sk: Secret<Str>, raw_token: Str) -> InvitePreviewOut {
+    let clean_tok = raw_token.trim();
+    let parsed = match decode_invite_token(clean_tok) {
+        .Ok(p) => p,
+        .Err(_) => { return invalid_invite_preview(); },
+    };
+    let inv_opt = match odm_get<InviteDoc>(db, invites_col(), parsed.invite_id) {
+        .Ok(o) => o,
+        .Err(_) => { return invalid_invite_preview(); },
+    };
+    let inv = match inv_opt {
+        .Some(d) => d.data,
+        .None => { return invalid_invite_preview(); },
+    };
+    let expected_sig = sign_invite_payload(sk, inv.invite_id + "|" + inv.inviter_account_id);
+    if inv.token != clean_tok || expected_sig != parsed.sig {
+        return invalid_invite_preview();
+    }
+    let meta_opt = match odm_get<InviteMetaDoc>(db, invite_meta_col(), parsed.invite_id) {
+        .Ok(m) => m,
+        .Err(_) => { return invalid_invite_preview(); },
+    };
+    let meta = meta_fields_or_default(meta_opt, inv);
+    if inv.claimed || meta.status == "claimed" {
+        return InvitePreviewOut { valid: false, status: "claimed", invite_id: inv.invite_id, inviter_handle: inv.inviter_handle, note: meta.note };
+    }
+    if meta.status == "revoked" {
+        return InvitePreviewOut { valid: false, status: "revoked", invite_id: inv.invite_id, inviter_handle: inv.inviter_handle, note: meta.note };
+    }
+    return InvitePreviewOut { valid: true, status: "pending", invite_id: inv.invite_id, inviter_handle: inv.inviter_handle, note: meta.note };
+}
+
+@intent("Atomically accept a pending invite for an existing uninvited account with zero balance mutation")
+pub fn accept_invite_for_account(
+    db: OdmDb,
+    account_id: Str,
+    raw_token: Str,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> Result<InviteAcceptOut, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let acc_id: DocId = account_id;
+    let clean_tok = raw_token.trim();
+    let parsed = decode_invite_token(clean_tok)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let inv = match odm_tx_get<InviteDoc>(tx, invites_col(), parsed.invite_id)? {
+            .Some(d) => d.data,
+            .None => { return .Err("E_INVITE_INVALID: invite token not found"); },
+        };
+        let meta = meta_fields_or_default(odm_tx_get<InviteMetaDoc>(tx, invite_meta_col(), parsed.invite_id)?, inv);
+        let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), acc_id)? {
+            .Some(d) => d.data,
+            .None => { return .Err("E_ODM_NOT_FOUND: account not found"); },
+        };
+        if inv.inviter_account_id == acc_id { return .Err("E_INVITE_SELF: cannot claim your own invite"); }
+        if acc.invited_by != "" { return .Err("E_INVITE_ALREADY_CLAIMED_BY_ACCOUNT: account already accepted an invite"); }
+        if inv.claimed || meta.status == "claimed" { return .Err("E_INVITE_ALREADY_USED: invite token was already claimed"); }
+        if meta.status == "revoked" { return .Err("E_INVITE_ALREADY_USED: invite token was revoked"); }
+        let expected_sig = sign_invite_payload(sk, inv.invite_id + "|" + inv.inviter_account_id);
+        if inv.token != clean_tok || expected_sig != parsed.sig {
+            return .Err("E_INVITE_INVALID: invite signature mismatch");
+        }
+        let inviter = match odm_tx_get<AccountDoc>(tx, accounts_col(), inv.inviter_account_id)? {
+            .Some(d) => d.data,
+            .None => { return .Err("E_INVITE_INVALID: inviter account missing"); },
+        };
+        let prof_opt = odm_tx_get<AuthProfileDoc>(tx, auth_profiles_col(), acc_id)?;
+        let next_acc = with_invited_by(acc, inviter.handle, now_ms);
+        let next_prof = build_attributed_profile(prof_opt, acc_id, inviter.account_id, inviter.handle, now_ms);
+        let next_inviter = with_bumped_invite_tier(inviter, now_ms);
+        let next_inv = InviteDoc {
+            invite_id: inv.invite_id, inviter_account_id: inv.inviter_account_id, inviter_handle: inv.inviter_handle,
+            token: inv.token, claimed: true, claimed_by_account_id: acc_id, created_at_ms: inv.created_at_ms, claimed_at_ms: now_ms,
+        };
+        let next_meta = InviteMetaDoc {
+            invite_id: inv.invite_id, inviter_account_id: inv.inviter_account_id, inviter_handle: inviter.handle,
+            note: meta.note, status: "claimed", claimed_by_account_id: acc_id, claimed_by_handle: acc.handle,
+            created_at_ms: meta.created_at_ms, updated_at_ms: now_ms,
+        };
+        let writes = [
+            odm_write_put<AccountDoc>(accounts_col(), acc_id, next_acc),
+            odm_write_put<AuthProfileDoc>(auth_profiles_col(), acc_id, next_prof),
+            odm_write_put<AccountDoc>(accounts_col(), inviter.account_id, next_inviter),
+            odm_write_put<InviteDoc>(invites_col(), inv.invite_id, next_inv),
+            odm_write_put<InviteMetaDoc>(invite_meta_col(), inv.invite_id, next_meta),
+        ];
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(InviteAcceptOut { accepted: true, inviter_handle: inviter.handle, account: next_acc }); },
+            .Err(ce) => { if !is_conflict_err(ce) { return .Err(ce); } },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: invite acceptance contended after retries");
+}
+
+@intent("Revoke an unclaimed invite owned by account_id, logging IDOR attempts when invoked by a non-owner")
+pub fn revoke_invite(db: OdmDb, account_id: Str, invite_id: Str, now_ms: TimestampMs) -> Result<InviteRevokeOut, Str> {
+    if !is_valid_doc_id(account_id) || !is_valid_doc_id(invite_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id or invite_id");
+    }
+    let inv_id: DocId = invite_id;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let inv = match odm_tx_get<InviteDoc>(tx, invites_col(), inv_id)? {
+            .Some(d) => d.data,
+            .None => { return .Err("E_ODM_NOT_FOUND: invite not found"); },
+        };
+        let meta = meta_fields_or_default(odm_tx_get<InviteMetaDoc>(tx, invite_meta_col(), inv_id)?, inv);
+        if inv.inviter_account_id != account_id {
+            let caller_opt = match odm_tx_get<AccountDoc>(tx, accounts_col(), account_id) {
+                .Ok(o) => o,
+                .Err(_) => { let empty: Option<OdmDoc<AccountDoc>> = .None; yield empty; },
+            };
+            let actor = match caller_opt { .Some(a) => a.data.handle, .None => account_id };
+            record_blocked_attack(db, "idor_invite", actor, "Blocked cross-account revoke attempt on invite " + inv_id, now_ms);
+            return .Err("E_FORBIDDEN: invite does not belong to authenticated account");
+        }
+        if inv.claimed || meta.status == "claimed" {
+            return .Err("E_INVITE_ALREADY_USED: cannot revoke a claimed invite");
+        }
+        let next_meta = InviteMetaDoc {
+            invite_id: inv.invite_id, inviter_account_id: inv.inviter_account_id, inviter_handle: inv.inviter_handle,
+            note: meta.note, status: "revoked", claimed_by_account_id: "", claimed_by_handle: "",
+            created_at_ms: meta.created_at_ms, updated_at_ms: now_ms,
+        };
+        match odm_tx_commit(tx, [odm_write_put<InviteMetaDoc>(invite_meta_col(), inv_id, next_meta)]) {
+            .Ok(_) => { return .Ok(InviteRevokeOut { invite_id: inv_id, status: "revoked" }); },
+            .Err(ce) => { if !is_conflict_err(ce) { return .Err(ce); } },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: invite revocation contended after retries");
+}
+
+@intent("Sort InviteItemView entries newest-first by created_at_ms with deterministic invite_id tie-break")
+fn sort_invites_desc(items_in: List<InviteItemView>) -> List<InviteItemView> {
+    var out = items_in;
+    var i = 1;
+    while i < out.len() {
+        let key = out[i];
+        var j = i - 1;
+        while j >= 0 && (out[j].created_at_ms < key.created_at_ms || (out[j].created_at_ms == key.created_at_ms && out[j].invite_id < key.invite_id)) {
+            out.set(j + 1, out[j]);
+            j = j - 1;
+        }
+        out.set(j + 1, key);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Load an account's invite dashboard including outgoing invites sorted newest-first and deduplicated friends")
+pub fn get_invite_dashboard(db: OdmDb, account_id: Str) -> Result<InviteDashboardOut, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let acc = match get_account(db, account_id)? {
+        .Some(a) => a,
+        .None => { return .Err("E_ODM_NOT_FOUND: account not found"); },
+    };
+    let prof_opt = odm_get<AuthProfileDoc>(db, auth_profiles_col(), acc.account_id)?;
+    let inv_page = odm_query<InviteDoc>(db, invites_col(), odm_where([odm_eq_str("inviter_account_id", acc.account_id)], List.new<OdmOrder>(), 50))?;
+    let meta_page = odm_query<InviteMetaDoc>(db, invite_meta_col(), odm_where([odm_eq_str("inviter_account_id", acc.account_id)], List.new<OdmOrder>(), 50))?;
+    var meta_map = Map.new<Str, InviteMetaDoc>();
+    var m = 0;
+    while m < meta_page.items.len() { meta_map.insert(meta_page.items[m].data.invite_id, meta_page.items[m].data); m = m + 1; }
+    var raw_items = List.new<InviteItemView>();
+    var claimed_by_id = Map.new<Str, Str>();
+    var i = 0;
+    while i < inv_page.items.len() {
+        let inv = inv_page.items[i].data;
+        let meta = match meta_map.get(inv.invite_id) { .Some(md) => md, .None => meta_fields_or_default(.None, inv) };
+        let eff_status = if inv.claimed { "claimed" } else { meta.status };
+        if inv.claimed && inv.claimed_by_account_id != "" { claimed_by_id.insert(inv.invite_id, inv.claimed_by_account_id); }
+        raw_items.push(InviteItemView {
+            invite_id: inv.invite_id, token: inv.token, invite_url: "/invite/" + inv.token, note: meta.note,
+            status: eff_status, claimed_by_handle: meta.claimed_by_handle,
+            created_at_ms: inv.created_at_ms, updated_at_ms: meta.updated_at_ms,
+        });
+        i = i + 1;
+    }
+    let items = sort_invites_desc(raw_items);
+    let inv_by_id = match prof_opt { .Some(pd) => pd.data.invited_by_account_id, .None => "" };
+    let inv_by_handle = match prof_opt {
+        .Some(pd) => pd.data.invited_by_handle,
+        .None => if acc.invited_by.starts_with("@") { acc.invited_by.slice(1, acc.invited_by.len()) } else { "" },
+    };
+    let inv_since = match prof_opt { .Some(pd) => pd.data.updated_at_ms, .None => acc.created_at_ms };
+    var friends = List.new<FriendView>();
+    var seen_ids = Map.new<Str, Bool>();
+    var seen_handles = Map.new<Str, Bool>();
+    if inv_by_handle != "" {
+        if inv_by_id != "" { seen_ids.insert(inv_by_id, true); }
+        seen_handles.insert(inv_by_handle.to_lower(), true);
+        friends.push(FriendView { account_id: inv_by_id, handle: inv_by_handle, relation: "invited_you", since_ms: inv_since });
+    }
+    var j = 0;
+    while j < items.len() {
+        let it = items[j];
+        if it.status == "claimed" && it.claimed_by_handle != "" {
+            let fid = claimed_by_id.get(it.invite_id).unwrap_or("");
+            let fh = it.claimed_by_handle.to_lower();
+            if !((fid != "" && seen_ids.contains(fid)) || seen_handles.contains(fh)) {
+                if fid != "" { seen_ids.insert(fid, true); }
+                seen_handles.insert(fh, true);
+                friends.push(FriendView { account_id: fid, handle: it.claimed_by_handle, relation: "joined_your_invite", since_ms: it.updated_at_ms });
+            }
+        }
+        j = j + 1;
+    }
+    return .Ok(InviteDashboardOut { invited_by_handle: inv_by_handle, invite_bonus_tier: acc.invite_bonus_tier, invites: items, friends: friends });
+}
+
+test "invite_manager covers note sanitization, preview states, accept guards, revoke IDOR, and dashboard" {
+    let db = odm_memory("acornpay-db", "invite_manager_test");
+    odm_reset_memory(db);
+    let sk = Secret.new("test-invite-mgr-key");
+    let empty_acc = AccountDoc {
+        account_id: "err", handle: "err", checking_cents: 0, savings_cents: 0, merchant_paid_cents: 0,
+        net_p2p_received_cents: 0, checking_usd: 0.00d, savings_usd: 0.00d, invite_bonus_tier: 0,
+        invited_by: "", created_at_ms: 0, updated_at_ms: 0,
+    };
+    let empty_inv = InviteItemView { invite_id: "err", token: "", invite_url: "", note: "", status: "invalid", claimed_by_handle: "", created_at_ms: 0, updated_at_ms: 0 };
+    let empty_dash = InviteDashboardOut { invited_by_handle: "", invite_bonus_tier: 0, invites: List.new<InviteItemView>(), friends: List.new<FriendView>() };
+    assert_eq(sanitize_invite_note(.Some("  hi\r\nthere\tfriend  ")), "hitherefriend");
+    assert_eq(sanitize_invite_note(.None), "");
+    assert_eq(sanitize_invite_note(.Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).len(), 120);
+
+    let alice = create_account(db, .Some("alice"), .None, sk, 1000).unwrap_or(empty_acc);
+    let bob = create_account(db, .Some("bob"), .None, sk, 1010).unwrap_or(empty_acc);
+    let carol = create_account(db, .Some("carol"), .None, sk, 1020).unwrap_or(empty_acc);
+    let inv1 = create_managed_invite(db, alice.account_id, .Some("Join\nfor coffee"), sk, 1100).unwrap_or(empty_inv);
+    assert_eq(inv1.status, "pending");
+    assert_eq(inv1.note, "Joinfor coffee");
+    assert_eq(inv1.invite_url, "/invite/" + inv1.token);
+    let p_bad = preview_invite_token(db, sk, "not-a-valid-token");
+    assert(!p_bad.valid && p_bad.status == "invalid");
+    let p_ok = preview_invite_token(db, sk, inv1.token);
+    assert(p_ok.valid && p_ok.status == "pending" && p_ok.inviter_handle == "alice" && p_ok.note == "Joinfor coffee");
+
+    match accept_invite_for_account(db, alice.account_id, inv1.token, sk, 1200) {
+        .Ok(_) => { assert(false); }, .Err(e) => { assert(e.starts_with("E_INVITE_SELF")); },
+    }
+    let acc_res = accept_invite_for_account(db, bob.account_id, inv1.token, sk, 1250);
+    assert(acc_res.is_ok());
+    let bob_after = match acc_res { .Ok(r) => r.account, .Err(_) => empty_acc };
+    assert(bob_after.invited_by == "@alice" && bob_after.checking_cents == 1000);
+    let p_claimed = preview_invite_token(db, sk, inv1.token);
+    assert(!p_claimed.valid && p_claimed.status == "claimed");
+
+    let inv2 = create_managed_invite(db, alice.account_id, .Some("second"), sk, 1300).unwrap_or(empty_inv);
+    match accept_invite_for_account(db, bob.account_id, inv2.token, sk, 1310) {
+        .Ok(_) => { assert(false); }, .Err(e) => { assert(e.starts_with("E_INVITE_ALREADY_CLAIMED_BY_ACCOUNT")); },
+    }
+    match revoke_invite(db, bob.account_id, inv2.invite_id, 1320) {
+        .Ok(_) => { assert(false); }, .Err(e) => { assert(e.starts_with("E_FORBIDDEN")); },
+    }
+    assert(revoke_invite(db, alice.account_id, inv1.invite_id, 1330).is_err());
+    assert(revoke_invite(db, alice.account_id, inv2.invite_id, 1340).is_ok());
+    assert(revoke_invite(db, alice.account_id, inv2.invite_id, 1350).is_ok());
+    let p_rev = preview_invite_token(db, sk, inv2.token);
+    assert(!p_rev.valid && p_rev.status == "revoked");
+    assert(accept_invite_for_account(db, carol.account_id, inv2.token, sk, 1360).is_err());
+    assert(create_account(db, .Some("dave"), .Some(inv2.token), sk, 1370).is_err());
+
+    let dash_a = get_invite_dashboard(db, alice.account_id).unwrap_or(empty_dash);
+    assert(dash_a.invite_bonus_tier == 1 && dash_a.invites.len() == 2);
+    assert(dash_a.invites[0].invite_id == inv2.invite_id && dash_a.invites[1].invite_id == inv1.invite_id);
+    assert(dash_a.friends.len() == 1 && dash_a.friends[0].handle == "bob" && dash_a.friends[0].relation == "joined_your_invite");
+    let dash_b = get_invite_dashboard(db, bob.account_id).unwrap_or(empty_dash);
+    assert(dash_b.invited_by_handle == "alice" && dash_b.friends.len() == 1 && dash_b.friends[0].relation == "invited_you");
+    assert_eq(get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0)).drift_cents, 0);
+}

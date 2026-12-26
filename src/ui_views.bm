@@ -27,11 +27,11 @@ pub fn render_top_nav(acc_opt: Option<AccountDoc>) -> Str {
     sb.push("</nav>");
     sb.push("<div class=\"nav-right\">");
     sb.push(mode_switch_html("Humans", "Agents"));
-    sb.push("<div class=\"user-badge\" id=\"ap-user-pill\"><span id=\"ap-handle-badge\">");
+    sb.push("<button type=\"button\" class=\"user-badge\" id=\"ap-user-pill\" data-ap-open-auth aria-label=\"Account and sign in\"><span id=\"ap-handle-badge\">");
     sb.push(escape_html(handle_text));
-    sb.push("</span><img class=\"user-badge-avatar\" src=\"");
+    sb.push("</span><span class=\"nav-claim-pill\" id=\"ap-auth-pill-label\">Claim / Sign In</span><img class=\"user-badge-avatar\" id=\"ap-user-avatar\" src=\"");
     sb.push(ava);
-    sb.push("\" alt=\"\"></div>");
+    sb.push("\" alt=\"\"></button>");
     sb.push("</div></div></header>");
     return sb.finish();
 }
@@ -283,6 +283,9 @@ test "ui_views renders 5-link nav, mobile tabbar, seamless virtual card, SVG orb
     assert(joined.contains("data-ap-nav=\"send\""));
     assert(joined.contains("mobile-tabbar"));
     assert(joined.contains("vc-acorn-img"));
+    assert(joined.contains("data-ap-open-auth"));
+    assert(joined.contains("ap-auth-pill-label"));
+    assert(joined.contains("ap-user-avatar"));
     assert(!joined.contains("Play Gold"));
     assert(joined.contains("Welcome Gift"));
     assert(joined.contains("Moved to Acorn Stash"));

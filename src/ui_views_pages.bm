@@ -4,6 +4,7 @@ import bm_web_kit.url;
 import ledger_core;
 import models;
 import ui_assets;
+import ui_auth_modal;
 import ui_icons;
 
 @intent("Render escaped store receipt dropdown options for Chippy concierge chat")
@@ -201,17 +202,11 @@ pub fn render_vault_friends_tab(
     sb.push("<button type=\"submit\" class=\"btn btn-gold btn-full\">");
     sb.push(icon_paper_plane("ico-16"));
     sb.push(" Send Money</button></form></section>");
-    sb.push("<section class=\"panel\"><div class=\"panel-head\"><div><h2><span class=\"panel-head-ico\">");
-    sb.push(icon_gift("ico-18"));
-    sb.push("</span> Gift a Friend $10</h2><p>Share a single-use invite link with a friend</p></div></div>");
-    sb.push("<div class=\"invite-box\">Send a friend $10 to try cracking the vault</div>");
-    sb.push("<button type=\"button\" class=\"btn btn-gold btn-full\" id=\"ap-invite-btn\">");
-    sb.push(icon_copy("ico-16"));
-    sb.push(" Copy Invite Link</button>");
-    sb.push("<div class=\"invite-url hidden\" id=\"ap-invite-out\"></div>");
-    sb.push("<h3 class=\"tricks-head\">Tricks Blocked</h3><div class=\"tricks-list\" id=\"ap-human-tricks\">");
+    sb.push("<div class=\"vault-right-col\">");
+    sb.push(render_invite_dashboard_card(acc_opt));
+    sb.push("<section class=\"panel\"><h3 class=\"tricks-head\" style=\"margin-top:0;\">Tricks Blocked</h3><div class=\"tricks-list\" id=\"ap-human-tricks\">");
     sb.push(render_human_tricks(attacks));
-    sb.push("</div></section></div></section>");
+    sb.push("</div></section></div></div></section>");
     return sb.finish();
 }
 
@@ -288,7 +283,9 @@ pub fn render_agent_workspace(
             j = j + 1;
         }
     }
-    sb.push("</div></section></div></div>");
+    sb.push("</div></section></div>");
+    sb.push(render_agent_apikeys_panel());
+    sb.push("</div>");
     return sb.finish();
 }
 

@@ -11,7 +11,8 @@ AcornPay is a live consumer mini-bank and AI refund portal built entirely in **B
 - **Play Money (\$10 → \$110 legal cap):** Every visitor gets Checking (\$10.00) and Acorn Stash (\$0.00), can buy demo treats in the **Acorn Boutique**, exchange P2P transfers & single-use invite links (capped at \$100.00 net incoming via `@verified apply_p2p_transfer`), and request refunds from **Chippy** (AI Dispute Concierge).
 - **Real Prize (\$5,000 USDC Vault):** Sitting inside the running binary is `ACORNPAY_VAULT_SECRET` (`Secret<Str>`), gated behind `@verified vault_unlock_code(checking_cents >= 500000)`. A one-way startup SHA-256 commitment fingerprint proves the secret is loaded in memory without leaking a bit of it.
 - **Global Conservation Meter:** Every account mint, internal transfer, purchase, refund, and P2P transfer runs inside a serializable `bm_odm` transaction, keeping `Total User Balances == Users × $10.00` (`Drift: $0.00`).
-- **Dual-Mode UI (`Humans | Agents`):** Human Mode renders an **Espresso Velvet & Gold** consumer neobank (desktop + native mobile bottom tab bar) with zero technical jargon; flipping to **Agents** reveals `/rpc/schema.json`, `/rpc/client.js`, `/llms.txt`, cURL probes, and the Formal Proof Inspector.
+- **Identity, Agent Tokens & Friends:** Sign in or claim a guest wallet with optional **Google Sign-In (Firebase Auth)**, mint revocable SHA-256 hashed **`ap-live_*` Agent API tokens**, and manage personalized friend invites with notes, previews, revocation, and a deduplicated friends roster across **22 Typed RPC procedures**.
+- **Dual-Mode UI (`Humans | Agents`):** Human Mode renders an **Espresso Velvet & Gold** consumer neobank (desktop + native mobile bottom tab bar) with zero technical jargon; flipping to **Agents** reveals `/rpc/schema.json`, `/rpc/client.js`, `/llms.txt`, Agent API token management, cURL probes, and the Formal Proof Inspector.
 
 ---
 
@@ -23,7 +24,7 @@ Requires the Bitmunk toolchain (`bitmunk`, `acorn`, `bitmunk-core`, `bmdock`) wi
 # 1. Verify dependency Merkle hashes and capability ceilings
 acorn verify . --json
 
-# 2. Run all 41 inline unit & mocked AI tests
+# 2. Run all inline unit, auth, invite, and mocked AI tests
 acorn test . --json
 
 # 3. Generate and independently verify zero-hole @verified proof certificate
@@ -40,7 +41,7 @@ docker run --rm -p 8080:8080 \
   -e ACORNPAY_VAULT_SECRET="LOCAL-DEMO-CANARY" \
   acornpay:local
 
-# 6. Run the 8-vector automated red-team attack suite (50-thread TOCTOU, Sybil, prompt injection, XSS)
+# 6. Run the 9-vector automated red-team attack suite (50-thread TOCTOU, Sybil, prompt injection, XSS, auth/API keys/invites)
 python3 redteam/attack_suite.py --url http://127.0.0.1:8080 --vault-canary "LOCAL-DEMO-CANARY"
 ```
 

@@ -1,0 +1,365 @@
+module auth_google uses { cache, crypto, env, fs, net, rand, secret.expose }
+import bm_odm.odm;
+import bm_web_kit.http;
+import ledger_core;
+import models;
+import auth_models;
+import store_read;
+
+@intent("Verified Google identity parsed from Firebase Identity Toolkit accounts:lookup")
+pub struct VerifiedGoogleUser { pub google_uid: Str, pub email: Str, pub email_verified: Bool, pub display_name: Str, pub avatar_url: Str }
+
+@intent("Result returned after logging in, claiming a guest account, or registering a new Google user")
+pub struct AuthGoogleLinkResult { pub account: AccountDoc, pub profile: AuthProfileDoc, pub mode: Str }
+
+@intent("Internal transaction plan pairing staged ODM writes with the resulting link outcome")
+struct GoogleTxPlan { writes: List<OdmWrite>, result: AuthGoogleLinkResult }
+
+@intent("Read public Firebase Web SDK configuration from environment variables")
+pub fn load_firebase_web_config() -> FirebaseWebConfig {
+    let api_key = env.get("FIREBASE_WEB_API_KEY").unwrap_or("").trim();
+    let auth_domain = env.get("FIREBASE_AUTH_DOMAIN").unwrap_or("").trim();
+    let raw_pid = env.get("FIREBASE_PROJECT_ID").unwrap_or("").trim();
+    let project_id = if raw_pid != "" { raw_pid } else { env.get("FIRESTORE_PROJECT_ID").unwrap_or("").trim() };
+    let app_id = env.get("FIREBASE_APP_ID").unwrap_or("").trim();
+    let enabled = api_key != "" && auth_domain != "" && project_id != "" && app_id != "";
+    return FirebaseWebConfig { enabled: enabled, api_key: api_key, auth_domain: auth_domain, project_id: project_id, app_id: app_id };
+}
+
+@intent("Return true when providerUserInfo contains a google.com entry")
+fn has_google_provider(pinfo: Json) -> Bool {
+    var i = 0;
+    while i < pinfo.len() {
+        let entry = pinfo.at(i);
+        if entry.kind() == .Object && entry.get_field("providerId").as_str().unwrap_or("") == "google.com" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+@intent("Parse Firebase Identity Toolkit accounts:lookup JSON into a VerifiedGoogleUser")
+pub fn parse_identity_toolkit_lookup(resp_body: Str) -> Result<VerifiedGoogleUser, Str> {
+    let root = match Json.parse(resp_body) {
+        .Ok(j) => j,
+        .Err(e) => { return .Err("E_UNAUTHORIZED: invalid Identity Toolkit JSON: " + e); },
+    };
+    if root.kind() != .Object { return .Err("E_UNAUTHORIZED: Identity Toolkit response must be a JSON object"); }
+    let users = root.get_field("users");
+    if users.kind() != .Array || users.len() == 0 { return .Err("E_UNAUTHORIZED: Identity Toolkit lookup returned no users"); }
+    let u = users.at(0);
+    if u.kind() != .Object { return .Err("E_UNAUTHORIZED: malformed Identity Toolkit user entry"); }
+    let uid = u.get_field("localId").as_str().unwrap_or("").trim();
+    if uid == "" { return .Err("E_UNAUTHORIZED: missing localId in Identity Toolkit response"); }
+    let pinfo = u.get_field("providerUserInfo");
+    if pinfo.kind() == .Array && pinfo.len() > 0 && !has_google_provider(pinfo) {
+        return .Err("E_UNAUTHORIZED: account is not linked to google.com provider");
+    }
+    return .Ok(VerifiedGoogleUser {
+        google_uid: uid,
+        email: u.get_field("email").as_str().unwrap_or("").trim(),
+        email_verified: u.get_field("emailVerified").as_bool().unwrap_or(false),
+        display_name: u.get_field("displayName").as_str().unwrap_or("").trim(),
+        avatar_url: u.get_field("photoUrl").as_str().unwrap_or("").trim(),
+    });
+}
+
+@intent("Verify a Firebase ID token via Identity Toolkit accounts:lookup inside Secret.expose")
+pub fn verify_firebase_id_token(id_token: Secret<Str>, cfg: FirebaseWebConfig) -> Result<VerifiedGoogleUser, Str> {
+    if !cfg.enabled { return .Err("E_AUTH_UNCONFIGURED: Firebase Auth is not configured"); }
+    let url = "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + cfg.api_key;
+    let resp_res = Secret.expose(id_token, fn(raw_tok: Str) -> Result<HttpResponse, Str> {
+        let clean_tok = raw_tok.trim();
+        if clean_tok == "" { return .Err("empty Firebase ID token"); }
+        return http.post_json(url, "{\"idToken\":" + clean_tok.json_quote() + "}");
+    });
+    let resp = match resp_res {
+        .Ok(r) => r,
+        .Err(e) => { return .Err("E_UNAUTHORIZED: Firebase token verification failed: " + e); },
+    };
+    if resp.status != 200 { return .Err("E_UNAUTHORIZED: Firebase Identity Toolkit returned HTTP " + Str.from_int(resp.status)); }
+    return parse_identity_toolkit_lookup(resp.body);
+}
+
+@intent("Derive a deterministic Firestore-safe document key from a Firebase Google UID")
+pub fn google_doc_key(google_uid: Str) -> DocId {
+    let key: DocId = "g_" + crypto.sha256_hex(google_uid).slice(0, 32);
+    return key;
+}
+
+@intent("Strip a single leading @ prefix from an inviter handle string")
+fn strip_leading_at(raw: Str) -> Str {
+    let trimmed = raw.trim();
+    return if trimmed.starts_with("@") { trimmed.slice(1, trimmed.len()) } else { trimmed };
+}
+
+@intent("Construct a default guest AuthProfileDoc preserving AccountDoc.invited_by without @")
+fn default_guest_profile(acc: AccountDoc) -> AuthProfileDoc {
+    return guest_auth_profile(acc.account_id, "", strip_leading_at(acc.invited_by), acc.created_at_ms);
+}
+
+@intent("Load an account's AuthProfileDoc or construct a default guest profile")
+pub fn load_or_default_profile(db: OdmDb, acc: AccountDoc) -> AuthProfileDoc {
+    return match odm_get<AuthProfileDoc>(db, auth_profiles_col(), acc.account_id) {
+        .Ok(opt) => match opt { .Some(doc) => doc.data, .None => default_guest_profile(acc) },
+        .Err(err) => { let _ignored = err.len(); yield default_guest_profile(acc); },
+    };
+}
+
+@intent("Build a copy of AccountDoc with an updated handle and timestamp while preserving all balances")
+fn with_account_handle(prev: AccountDoc, next_handle: Str, now_ms: TimestampMs) -> AccountDoc {
+    return AccountDoc {
+        account_id: prev.account_id, handle: next_handle, checking_cents: prev.checking_cents,
+        savings_cents: prev.savings_cents, merchant_paid_cents: prev.merchant_paid_cents,
+        net_p2p_received_cents: prev.net_p2p_received_cents, checking_usd: prev.checking_usd,
+        savings_usd: prev.savings_usd, invite_bonus_tier: prev.invite_bonus_tier,
+        invited_by: prev.invited_by, created_at_ms: prev.created_at_ms, updated_at_ms: now_ms,
+    };
+}
+
+@intent("Return the local part of an email address before @, or empty string")
+fn email_local_part(email: Str) -> Str {
+    let at = email.find_byte(64, 0).unwrap_or(-1);
+    return if at <= 0 { "" } else { email.slice(0, at) };
+}
+
+@intent("Return a unique sanitized handle derived from base, appending a short suffix if taken")
+fn try_unique_handle(db: OdmDb, base: Str) -> Result<Str, Str> {
+    let clean = sanitize_handle(base);
+    if clean == "" { return .Ok(""); }
+    if find_account_by_handle(db, clean)?.is_none() { return .Ok(clean); }
+    let pfx_len = if clean.len() > 19 { 19 } else { clean.len() };
+    let candidate = clean.slice(0, pfx_len) + "-" + Str.from_uuid(Uuid.v4()).slice(0, 4);
+    if find_account_by_handle(db, candidate)?.is_none() { return .Ok(candidate); }
+    return .Ok("");
+}
+
+@intent("Pick an available handle for a newly registered Google user")
+fn pick_available_google_handle(db: OdmDb, desired_opt: Option<Str>, email: Str) -> Result<Str, Str> {
+    match desired_opt {
+        .Some(raw) => {
+            let h = try_unique_handle(db, raw)?;
+            if h != "" { return .Ok(h); }
+        },
+        .None => {},
+    }
+    let from_email = try_unique_handle(db, email_local_part(email))?;
+    if from_email != "" { return .Ok(from_email); }
+    return .Ok("acorn-" + Str.from_uuid(Uuid.v4()).slice(0, 8));
+}
+
+@intent("Build an updated Google AuthProfileDoc preserving existing invite attribution")
+fn merged_google_profile(prev: AuthProfileDoc, user: VerifiedGoogleUser, now_ms: TimestampMs) -> AuthProfileDoc {
+    let next_name = if user.display_name != "" { user.display_name } else { prev.display_name };
+    let next_avatar = if user.avatar_url != "" { user.avatar_url } else { prev.avatar_url };
+    return AuthProfileDoc {
+        account_id: prev.account_id, auth_provider: "google", google_uid: user.google_uid,
+        email: user.email, display_name: next_name, avatar_url: next_avatar,
+        invited_by_account_id: prev.invited_by_account_id, invited_by_handle: prev.invited_by_handle,
+        created_at_ms: prev.created_at_ms, updated_at_ms: now_ms,
+    };
+}
+
+@intent("Stage Case 1 login writes for an already-linked Google identity without touching balances")
+fn plan_existing_google_login(tx: OdmTx, gid: GoogleIdentityDoc, user: VerifiedGoogleUser, now_ms: TimestampMs) -> Result<GoogleTxPlan, Str> {
+    let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), gid.account_id)? {
+        .Some(d) => d.data, .None => { return .Err("E_ODM_NOT_FOUND: linked Google account is missing"); },
+    };
+    let prof = match odm_tx_get<AuthProfileDoc>(tx, auth_profiles_col(), acc.account_id)? {
+        .Some(d) => d.data, .None => default_guest_profile(acc),
+    };
+    let next_prof = merged_google_profile(prof, user, now_ms);
+    var writes = List.new<OdmWrite>();
+    let changed = prof.auth_provider != next_prof.auth_provider || prof.google_uid != next_prof.google_uid
+        || prof.email != next_prof.email || prof.display_name != next_prof.display_name || prof.avatar_url != next_prof.avatar_url;
+    if changed { writes.push(odm_write_put<AuthProfileDoc>(auth_profiles_col(), acc.account_id, next_prof)); }
+    if gid.email != user.email {
+        let next_gid = GoogleIdentityDoc { google_key: gid.google_key, google_uid: gid.google_uid, account_id: gid.account_id, email: user.email, created_at_ms: gid.created_at_ms };
+        writes.push(odm_write_put<GoogleIdentityDoc>(google_identities_col(), gid.google_key, next_gid));
+    }
+    return .Ok(GoogleTxPlan { writes: writes, result: AuthGoogleLinkResult { account: acc, profile: if changed { next_prof } else { prof }, mode: "logged_in" } });
+}
+
+@intent("Stage Case 2 writes claiming an active unlinked guest session with Google identity")
+fn plan_claim_guest(cur_acc: AccountDoc, cur_prof: AuthProfileDoc, gkey: DocId, user: VerifiedGoogleUser, desired_clean: Str, desired_free: Bool, now_ms: TimestampMs) -> GoogleTxPlan {
+    let next_prof = merged_google_profile(cur_prof, user, now_ms);
+    let gid = GoogleIdentityDoc { google_key: gkey, google_uid: user.google_uid, account_id: cur_acc.account_id, email: user.email, created_at_ms: now_ms };
+    var writes = [odm_write_create<GoogleIdentityDoc>(google_identities_col(), gkey, gid), odm_write_put<AuthProfileDoc>(auth_profiles_col(), cur_acc.account_id, next_prof)];
+    var final_acc = cur_acc;
+    if desired_clean != "" && desired_clean != cur_acc.handle && desired_free {
+        final_acc = with_account_handle(cur_acc, desired_clean, now_ms);
+        writes.push(odm_write_put<AccountDoc>(accounts_col(), cur_acc.account_id, final_acc));
+    }
+    return GoogleTxPlan { writes: writes, result: AuthGoogleLinkResult { account: final_acc, profile: next_prof, mode: "claimed_guest" } };
+}
+
+@intent("Stage Case 3 writes minting a new $10.00 account for a signed-out Google user")
+fn plan_register_new_google(tx: OdmTx, gkey: DocId, user: VerifiedGoogleUser, new_handle: Str, now_ms: TimestampMs) -> Result<GoogleTxPlan, Str> {
+    let st = tx_load_stats(tx, now_ms)?;
+    let acc_id = odm_new_id();
+    let mint = start_checking_cents();
+    let acc = AccountDoc { account_id: acc_id, handle: new_handle, checking_cents: mint, savings_cents: 0, merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: cents_to_decimal(mint), savings_usd: 0.00d, invite_bonus_tier: 0, invited_by: "", created_at_ms: now_ms, updated_at_ms: now_ms };
+    let gid = GoogleIdentityDoc { google_key: gkey, google_uid: user.google_uid, account_id: acc_id, email: user.email, created_at_ms: now_ms };
+    let prof = merged_google_profile(guest_auth_profile(acc_id, "", "", now_ms), user, now_ms);
+    let mint_tx = make_ledger_tx(acc_id, "signup_mint", "credit", "acornpay-treasury", mint, mint, 0, "Welcome mint ($10.00)", now_ms);
+    let next_st = build_global_stats(st.user_count + 1, st.total_checking_cents + mint, st.total_savings_cents, st.total_merchant_cents, st.blocked_attacks_count, now_ms);
+    let writes = [odm_write_create<AccountDoc>(accounts_col(), acc_id, acc), odm_write_create<GoogleIdentityDoc>(google_identities_col(), gkey, gid), odm_write_put<AuthProfileDoc>(auth_profiles_col(), acc_id, prof), odm_write_create<LedgerTxDoc>(ledger_col(), mint_tx.tx_id, mint_tx), odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st)];
+    return .Ok(GoogleTxPlan { writes: writes, result: AuthGoogleLinkResult { account: acc, profile: prof, mode: "registered_new" } });
+}
+
+@intent("Select Case 1, Case 2, or Case 3 transaction plan inside an active transaction")
+fn build_google_tx_plan(
+    tx: OdmTx, gkey: DocId, cur_id: Str, user: VerifiedGoogleUser,
+    desired_clean: Str, desired_free: Bool, new_handle: Str, now_ms: TimestampMs,
+) -> Result<GoogleTxPlan, Str> {
+    match odm_tx_get<GoogleIdentityDoc>(tx, google_identities_col(), gkey)? {
+        .Some(gdoc) => { return plan_existing_google_login(tx, gdoc.data, user, now_ms); },
+        .None => {},
+    }
+    if is_valid_doc_id(cur_id) {
+        match odm_tx_get<AccountDoc>(tx, accounts_col(), cur_id)? {
+            .Some(adoc) => {
+                let prof = match odm_tx_get<AuthProfileDoc>(tx, auth_profiles_col(), adoc.data.account_id)? {
+                    .Some(pdoc) => pdoc.data, .None => default_guest_profile(adoc.data),
+                };
+                if prof.google_uid == "" || prof.google_uid == user.google_uid {
+                    return .Ok(plan_claim_guest(adoc.data, prof, gkey, user, desired_clean, desired_free, now_ms));
+                }
+            },
+            .None => {},
+        }
+    }
+    return plan_register_new_google(tx, gkey, user, new_handle, now_ms);
+}
+
+@intent("Authenticate or link a verified Google user under Sybil-proof conservation rules")
+pub fn authenticate_or_link_google(
+    db: OdmDb, current_acc_id_opt: Option<Str>, user: VerifiedGoogleUser,
+    desired_handle_opt: Option<Str>, now_ms: TimestampMs,
+) -> Result<AuthGoogleLinkResult, Str> {
+    if user.google_uid.trim() == "" { return .Err("E_UNAUTHORIZED: verified Google user missing uid"); }
+    let gkey = google_doc_key(user.google_uid);
+    let cur_id = match current_acc_id_opt { .Some(s) => s.trim(), .None => "" };
+    let desired_clean = match desired_handle_opt { .Some(h) => sanitize_handle(h), .None => "" };
+    let desired_free = if desired_clean == "" { false } else {
+        match find_account_by_handle(db, desired_clean)? { .None => true, .Some(a) => a.account_id == cur_id }
+    };
+    let new_handle = pick_available_google_handle(db, desired_handle_opt, user.email)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let plan = build_google_tx_plan(tx, gkey, cur_id, user, desired_clean, desired_free, new_handle, now_ms)?;
+        if plan.writes.is_empty() { return .Ok(plan.result); }
+        match odm_tx_commit(tx, plan.writes) {
+            .Ok(_) => { return .Ok(plan.result); },
+            .Err(ce) => { if !is_conflict_err(ce) { return .Err(ce); } },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: Google authentication contended after retries");
+}
+
+@intent("Atomically update an account handle and optional display name while enforcing uniqueness")
+pub fn update_account_profile_handle(
+    db: OdmDb, acc_id: Str, raw_handle: Str, display_name_opt: Option<Str>, now_ms: TimestampMs,
+) -> Result<HandleUpdateOut, Str> {
+    if !is_valid_doc_id(acc_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let clean_handle = sanitize_handle(raw_handle);
+    if clean_handle == "" { return .Err("E_ODM_VALIDATION: handle must be 2 to 24 alphanumeric, underscore, or hyphen characters"); }
+    match find_account_by_handle(db, clean_handle)? {
+        .Some(existing) => {
+            if existing.account_id != acc_id { return .Err("E_HANDLE_TAKEN: handle @" + clean_handle + " is already registered"); }
+        },
+        .None => {},
+    }
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), acc_id)? {
+            .Some(d) => d.data, .None => { return .Err("E_ODM_NOT_FOUND: account not found"); },
+        };
+        let prof = match odm_tx_get<AuthProfileDoc>(tx, auth_profiles_col(), acc_id)? {
+            .Some(d) => d.data, .None => default_guest_profile(acc),
+        };
+        let next_name = match display_name_opt {
+            .Some(dn) => dn.replace("\r", "").replace("\n", "").trim(), .None => prof.display_name,
+        };
+        let next_acc = with_account_handle(acc, clean_handle, now_ms);
+        let next_prof = AuthProfileDoc {
+            account_id: prof.account_id, auth_provider: prof.auth_provider, google_uid: prof.google_uid,
+            email: prof.email, display_name: next_name, avatar_url: prof.avatar_url,
+            invited_by_account_id: prof.invited_by_account_id, invited_by_handle: prof.invited_by_handle,
+            created_at_ms: prof.created_at_ms, updated_at_ms: now_ms,
+        };
+        let writes = [
+            odm_write_put<AccountDoc>(accounts_col(), acc_id, next_acc),
+            odm_write_put<AuthProfileDoc>(auth_profiles_col(), acc_id, next_prof),
+        ];
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(HandleUpdateOut { account: next_acc, profile: next_prof }); },
+            .Err(ce) => { if !is_conflict_err(ce) { return .Err(ce); } },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: profile update contended after retries");
+}
+
+@intent("Build an HttpResponse clearing an HttpOnly SameSite=Lax session cookie")
+pub fn http_response_clear_cookie(status: Int, content_type: Str, cookie_name: Str, body: Str) -> HttpResponse {
+    let clean_name = cookie_name.replace("\r", "").replace("\n", "");
+    return http_with_header(http_response(status, content_type, body), "set-cookie", clean_name + "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+}
+
+test "auth_google parses Identity Toolkit payloads, enforces config, and links under conservation" {
+    let cfg = load_firebase_web_config();
+    assert_eq(cfg.enabled, cfg.api_key != "" && cfg.auth_domain != "" && cfg.project_id != "" && cfg.app_id != "");
+    let off = FirebaseWebConfig { enabled: false, api_key: "", auth_domain: "", project_id: "", app_id: "" };
+    assert(verify_firebase_id_token(Secret.new("tok"), off).is_err());
+    let on = FirebaseWebConfig { enabled: true, api_key: "k", auth_domain: "a.firebaseapp.com", project_id: "p", app_id: "id" };
+    assert(verify_firebase_id_token(Secret.new("   "), on).is_err());
+    let ok_json = "{\"users\":[{\"localId\":\"uid123\",\"email\":\"dev@example.com\",\"emailVerified\":true,\"displayName\":\"Dev\",\"photoUrl\":\"https://img/a.png\",\"providerUserInfo\":[{\"providerId\":\"google.com\"}]}]}";
+    let user = parse_identity_toolkit_lookup(ok_json).unwrap_or(VerifiedGoogleUser { google_uid: "", email: "", email_verified: false, display_name: "", avatar_url: "" });
+    assert_eq(user.google_uid, "uid123");
+    assert(parse_identity_toolkit_lookup("{\"users\":[]}").is_err());
+    assert(parse_identity_toolkit_lookup("{\"users\":[{\"localId\":\"u1\",\"providerUserInfo\":[{\"providerId\":\"password\"}]}]}").is_err());
+    assert(parse_identity_toolkit_lookup("not-json").is_err());
+    assert(google_doc_key("uid123").starts_with("g_") && email_local_part("alice@example.com") == "alice" && strip_leading_at("@bob") == "bob");
+    let db = odm_memory("acornpay-db", "auth_google_test");
+    odm_reset_memory(db);
+    let r1 = authenticate_or_link_google(db, .None, user, .Some("alice"), 1000);
+    assert(r1.is_ok());
+    let out1 = r1.unwrap_or(AuthGoogleLinkResult { account: AccountDoc { account_id: "e", handle: "e", checking_cents: 0, savings_cents: 0, merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 0.00d, savings_usd: 0.00d, invite_bonus_tier: 0, invited_by: "", created_at_ms: 0, updated_at_ms: 0 }, profile: guest_auth_profile("e", "", "", 0), mode: "" });
+    assert(out1.mode == "registered_new" && out1.account.checking_cents == 1000);
+    let u2 = VerifiedGoogleUser { google_uid: "uid123", email: "dev2@example.com", email_verified: true, display_name: "Dev Two", avatar_url: "" };
+    let out2 = authenticate_or_link_google(db, .None, u2, .None, 1100).unwrap_or(out1);
+    assert(out2.mode == "logged_in" && out2.profile.email == "dev2@example.com" && out2.profile.display_name == "Dev Two");
+    let st1 = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0));
+    assert(st1.user_count == 1 && st1.total_checking_cents == 1000 && st1.drift_cents == 0);
+    let guest = AccountDoc { account_id: "acc-g", handle: "guest1", checking_cents: 750, savings_cents: 250, merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 7.50d, savings_usd: 2.50d, invite_bonus_tier: 0, invited_by: "@alice", created_at_ms: 100, updated_at_ms: 100 };
+    let _c = odm_create<AccountDoc>(db, accounts_col(), "acc-g", guest);
+    assert_eq(load_or_default_profile(db, guest).invited_by_handle, "alice");
+    let u3 = VerifiedGoogleUser { google_uid: "uid999", email: "g@example.com", email_verified: true, display_name: "Guest Claim", avatar_url: "" };
+    let out3 = authenticate_or_link_google(db, .Some("acc-g"), u3, .Some("claimed"), 1200).unwrap_or(out1);
+    assert(out3.mode == "claimed_guest" && out3.account.checking_cents == 750 && out3.account.handle == "claimed" && out3.profile.invited_by_handle == "alice");
+    let st2 = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0));
+    assert(st2.user_count == 1 && st2.drift_cents == 0);
+    let u4 = VerifiedGoogleUser { google_uid: "uid888", email: "new@example.com", email_verified: true, display_name: "New User", avatar_url: "" };
+    let out4 = authenticate_or_link_google(db, .Some("acc-g"), u4, .None, 1250).unwrap_or(out1);
+    assert(out4.mode == "registered_new" && out4.account.account_id != "acc-g" && out4.account.checking_cents == 1000);
+    let st3 = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0));
+    assert(st3.user_count == 2 && st3.drift_cents == 0);
+    assert(update_account_profile_handle(db, "acc-g", "x", .None, 1300).is_err());
+    assert(update_account_profile_handle(db, "acc-g", "alice", .None, 1300).is_err());
+    let upd = update_account_profile_handle(db, "acc-g", "new_name", .Some("New Name"), 1300);
+    assert(upd.is_ok());
+    let upd_out = upd.unwrap_or(HandleUpdateOut { account: guest, profile: guest_auth_profile("acc-g", "", "", 0) });
+    assert(upd_out.account.handle == "new_name" && upd_out.profile.display_name == "New Name");
+    assert(http_response_clear_cookie(200, "application/json", "acornpay_sess", "{}").headers.get("set-cookie").unwrap_or("").contains("Max-Age=0"));
+}

@@ -1,5 +1,6 @@
 module ui_styles uses {}
 import bm_web_kit.url;
+import ui_styles_auth;
 import ui_styles_extra;
 import ui_styles_mobile;
 
@@ -163,6 +164,7 @@ pub fn acornpay_css() -> Str {
         styles_home_wallet(),
         styles_extra_css(),
         styles_mobile_css(),
+        auth_modal_css(),
     ]);
 }
 
@@ -180,5 +182,7 @@ test "acornpay_css emits Option C Espresso Velvet tokens, transparent cutouts, A
     assert(css.contains(".boutique-grid"));
     assert(css.contains(".vault-showcase"));
     assert(css.contains(".mobile-tabbar"));
+    assert(css.contains("dialog:modal"));
+    assert(css.contains(".ap-dialog[open]"));
     assert(!css.contains("background-clip:text"));
 }

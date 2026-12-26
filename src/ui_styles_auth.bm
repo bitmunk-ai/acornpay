@@ -1,0 +1,107 @@
+module ui_styles_auth uses {}
+import bm_web_kit.url;
+
+@intent("Emit native modal dialog scroll-containment, backdrop, and Espresso/Obsidian dialog styles")
+fn styles_auth_dialogs() -> Str {
+    return join_chunks([
+        "dialog:modal{overscroll-behavior:contain;}",
+        "dialog::backdrop{background:rgba(10,7,5,.72);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);overflow:hidden;overscroll-behavior:contain;}",
+        ".ap-dialog{width:min(460px,calc(100vw - 24px));max-height:calc(100dvh - 32px);margin:auto;padding:0;border:1px solid var(--gold-line);border-radius:var(--r-lg);background:linear-gradient(165deg,rgba(40,30,23,.98) 0%,rgba(24,18,14,.99) 100%);color:var(--ink);box-shadow:0 28px 72px rgba(0,0,0,.68),0 0 42px rgba(229,169,59,.14);overflow-y:auto;}",
+        "html[data-site-mode=\"agent\"] .ap-dialog{background:linear-gradient(165deg,#192128 0%,#10151a 100%);}",
+        ".ap-dialog[open]{display:flex;flex-direction:column;animation:fadeSlide .18s ease;}",
+        ".ap-dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:18px 22px 14px;border-bottom:1px solid var(--line);}",
+        ".ap-dialog-title{margin:0;font-family:var(--font-serif);font-size:21px;font-weight:700;color:var(--ink);line-height:1.2;}",
+        "html[data-site-mode=\"agent\"] .ap-dialog-title{font-family:var(--font-sans);}",
+        ".ap-dialog-close{width:34px;height:34px;border-radius:50%;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink-2);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;transition:border-color .15s ease,color .15s ease;}",
+        ".ap-dialog-close:hover{border-color:var(--gold-line);color:var(--ink);}",
+        ".ap-dialog-body{padding:18px 22px 22px;display:flex;flex-direction:column;gap:13px;}",
+        ".ap-dialog-copy{margin:0 0 4px;font-size:13.5px;line-height:1.5;color:var(--ink-2);}",
+        ".ap-dialog-form{display:flex;flex-direction:column;gap:2px;}",
+        ".ap-dialog-actions{display:flex;flex-direction:column;gap:10px;}",
+        ".ap-dialog-divider{height:1px;background:var(--line);margin:4px 0;}",
+        ".ap-dialog-msg{padding:10px 13px;border-radius:12px;font-size:13px;line-height:1.4;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink);}",
+        ".ap-dialog-msg.is-ok{border-color:var(--ok-line);background:var(--ok-tint);color:#A7F3D0;}",
+        ".ap-dialog-msg.is-err{border-color:var(--err-line);background:var(--err-tint);color:#FECACA;}",
+        ".ap-browser-fallback{display:inline-flex;align-items:center;justify-content:center;padding:10px 14px;border-radius:12px;border:1px solid var(--gold-line);background:var(--accent-tint);color:var(--accent-bright);font-size:13px;font-weight:700;text-align:center;transition:background .15s ease;}",
+        ".ap-browser-fallback:hover{background:rgba(229,169,59,.22);}",
+        ".ap-linked-card{display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:14px;background:var(--ok-tint);border:1px solid var(--ok-line);}",
+        ".ap-linked-lbl{font-size:11.5px;font-weight:600;color:var(--ok);text-transform:uppercase;letter-spacing:.04em;}",
+        ".ap-linked-email{font-size:14px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".google-btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:11px 18px;border-radius:999px;border:1px solid rgba(255,248,238,.28);background:#FFF8EE;color:#1C120B;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 8px 20px rgba(0,0,0,.32);transition:transform .14s ease,background .15s ease;}",
+        ".google-btn:hover{transform:translateY(-1px);background:#FFFFFF;}",
+        ".google-btn:disabled{opacity:.65;cursor:wait;transform:none;}",
+        ".invclaim-badge{display:inline-flex;align-items:center;gap:8px;align-self:flex-start;padding:6px 12px;border-radius:999px;background:var(--accent-tint);border:1px solid var(--accent-line);color:var(--accent-bright);font-size:13px;font-weight:600;}",
+        ".invclaim-quote{margin:0;padding:12px 15px;border-left:3px solid var(--accent);border-radius:0 12px 12px 0;background:rgba(19,14,11,.58);color:var(--ink);font-size:14px;font-style:italic;line-height:1.45;}",
+    ]);
+}
+
+@intent("Emit top-nav interactive auth badge, invite manager rows, friends roster, status pills, API key reveal, and mobile rules")
+fn styles_auth_panels() -> Str {
+    return join_chunks([
+        "button.user-badge{cursor:pointer;transition:border-color .16s ease,background .16s ease,transform .14s ease;}",
+        "button.user-badge:hover{border-color:var(--gold-line);background:var(--surface-elev);transform:translateY(-1px);}",
+        ".nav-claim-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:var(--accent-tint);border:1px solid var(--accent-line);color:var(--accent-bright);font-size:11px;font-weight:700;line-height:1.2;white-space:nowrap;}",
+        ".nav-claim-pill.is-verified{background:var(--ok-tint);border-color:var(--ok-line);color:var(--ok);}",
+        ".verified-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 8px rgba(52,211,153,.7);flex-shrink:0;}",
+        ".vault-right-col{display:flex;flex-direction:column;gap:20px;min-width:0;}",
+        ".invite-meta-chips{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px;}",
+        ".invite-form{margin-bottom:6px;}",
+        ".invites-list,.friends-list,.apikeys-list{display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;}",
+        ".invite-row,.friend-row,.apikey-row{display:flex;flex-direction:column;gap:7px;padding:10px 12px;border-radius:12px;background:rgba(19,14,11,.55);border:1px solid var(--line);font-size:13px;}",
+        ".friend-row,.apikey-row{flex-direction:row;align-items:center;justify-content:space-between;gap:10px;}",
+        ".invite-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}",
+        ".invite-row-note{font-size:12.5px;color:var(--ink-2);line-height:1.35;word-break:break-word;}",
+        ".invite-row-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;}",
+        ".mini-btn{padding:4px 10px;border-radius:999px;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink);font-size:11.5px;font-weight:600;cursor:pointer;transition:border-color .14s ease,color .14s ease;}",
+        ".mini-btn:hover{border-color:var(--gold-line);color:var(--accent-bright);}",
+        ".mini-btn.is-danger:hover{border-color:var(--err-line);color:#FECACA;}",
+        ".friend-meta,.apikey-row-meta{display:flex;flex-direction:column;gap:2px;min-width:0;}",
+        ".friend-name,.apikey-label{font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
+        ".friend-rel,.apikey-preview{font-size:12px;color:var(--ink-3);}",
+        ".status-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line-strong);background:var(--surface-2);color:var(--ink-2);white-space:nowrap;}",
+        ".status-pill.is-pending{background:var(--accent-tint);border-color:var(--accent-line);color:var(--accent-bright);}",
+        ".status-pill.is-claimed{background:var(--ok-tint);border-color:var(--ok-line);color:var(--ok);}",
+        ".status-pill.is-revoked{background:var(--err-tint);border-color:var(--err-line);color:#FECACA;}",
+        ".apikeys-form{display:flex;gap:10px;align-items:center;margin-bottom:12px;}",
+        ".apikey-reveal{margin-bottom:12px;padding:12px 14px;border-radius:14px;background:var(--accent-tint);border:1px solid var(--gold-line);display:flex;flex-direction:column;gap:8px;}",
+        ".apikey-reveal-head{font-size:12.5px;font-weight:700;color:var(--accent-bright);}",
+        ".apikey-secret-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}",
+        ".apikey-secret{font-size:12.5px;color:var(--ink);background:var(--input-bg);padding:7px 10px;border-radius:10px;border:1px solid var(--line-strong);word-break:break-all;flex:1;min-width:0;}",
+        ".empty-muted{font-size:12.5px;color:var(--ink-3);padding:8px 2px;}",
+        "@media (max-width:768px){",
+        "button.user-badge{max-width:144px;padding:4px 8px;gap:5px;}",
+        ".nav-claim-pill{font-size:10px;padding:2px 6px;}",
+        "#ap-handle-badge{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:68px;}",
+        ".ap-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 20px);}",
+        ".ap-dialog-close{width:40px;height:40px;}",
+        ".apikeys-form{flex-direction:column;align-items:stretch;}",
+        ".mini-btn{min-height:36px;padding:6px 12px;}",
+        "}",
+    ]);
+}
+
+@intent("Combine native auth modal CSS with invite manager, friends roster, and API key panel styles")
+pub fn auth_modal_css() -> Str {
+    return join_chunks([
+        styles_auth_dialogs(),
+        styles_auth_panels(),
+    ]);
+}
+
+test "auth_modal_css emits scroll-contained modal rules, backdrop, verified badge, status pills, and mobile polish" {
+    let css = auth_modal_css();
+    assert(css.contains("dialog:modal{overscroll-behavior:contain;}"));
+    assert(css.contains("dialog::backdrop{"));
+    assert(css.contains("overflow:hidden;overscroll-behavior:contain;"));
+    assert(css.contains(".ap-dialog[open]"));
+    assert(!css.contains(".ap-dialog{display:"));
+    assert(css.contains(".nav-claim-pill"));
+    assert(css.contains(".verified-dot"));
+    assert(css.contains(".google-btn"));
+    assert(css.contains(".invite-row"));
+    assert(css.contains(".friend-row"));
+    assert(css.contains(".status-pill.is-pending"));
+    assert(css.contains(".status-pill.is-claimed"));
+    assert(css.contains(".status-pill.is-revoked"));
+    assert(css.contains(".apikey-reveal"));
+}

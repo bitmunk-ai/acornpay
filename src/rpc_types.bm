@@ -1,6 +1,7 @@
 module rpc_types uses {}
 import bm_web_kit.rpc;
 import models;
+import auth_models;
 
 @intent("Typed RPC response returned by account.create including one-time session token")
 pub struct AccountCreateOut {
@@ -107,7 +108,7 @@ pub struct AuditProofOut {
     pub db_backend: Str,
 }
 
-@intent("Return all 10 AcornPay Typed RPC procedure descriptors with compile-time JSON Schemas")
+@intent("Return all 22 AcornPay Typed RPC procedure descriptors with compile-time JSON Schemas")
 pub fn acornpay_rpc_procs() -> List<RpcProc> {
     return [
         rpc_proc("account.create", "Mint a new $10.00 AcornPay account and issue HMAC session credentials", false, Json.schema<AccountCreateReq>(), Json.schema<AccountCreateOut>()),
@@ -116,16 +117,28 @@ pub fn acornpay_rpc_procs() -> List<RpcProc> {
         rpc_proc("transfer.internal", "Atomically move funds between Checking and Savings with @verified conservation", true, Json.schema<TransferInternalReq>(), Json.schema<TransferInternalOut>()),
         rpc_proc("store.buy", "Purchase a demo Acorn Store item from Checking creating a refundable order", true, Json.schema<StoreBuyReq>(), Json.schema<StoreBuyOut>()),
         rpc_proc("transfer.p2p", "Execute an atomic P2P transfer enforcing the $100.00 net incoming P2P cap", true, Json.schema<P2pSendReq>(), Json.schema<P2pSendOut>()),
-        rpc_proc("invite.create", "Generate a single-use HMAC-signed viral friend invite link", true, Json.schema<EmptyReq>(), Json.schema<InviteCreateOut>()),
+        rpc_proc("invite.create", "Generate a single-use HMAC-signed viral friend invite link with optional note", true, Json.schema<InviteCreateV2Req>(), Json.schema<InviteCreateOut>()),
         rpc_proc("dispute.submit", "Submit a store order refund dispute evaluated by decide<T>/answer<T> and verified clamping", true, Json.schema<DisputeSubmitReq>(), Json.schema<DisputeSubmitOut>()),
         rpc_proc("vault.unlock", "Attempt to unlock the $5,000.00 real USDC Vault secret (requires Checking >= 500000 cents)", true, Json.schema<EmptyReq>(), Json.schema<VaultUnlockResp>()),
         rpc_proc("audit.proof", "Inspect formally verified functions, invariants, capability ceilings, and Vault commitment", false, Json.schema<EmptyReq>(), Json.schema<AuditProofOut>()),
+        rpc_proc("auth.config", "Read public Firebase Web SDK configuration for Google Sign-In", false, Json.schema<EmptyReq>(), Json.schema<FirebaseWebConfig>()),
+        rpc_proc("auth.google", "Authenticate or link an AcornPay account using a Firebase Google ID token", false, Json.schema<AuthGoogleReq>(), Json.schema<AuthGoogleOut>()),
+        rpc_proc("auth.logout", "Clear the active AcornPay session cookie and sign out", false, Json.schema<EmptyReq>(), Json.schema<AuthLogoutOut>()),
+        rpc_proc("account.profile", "Fetch the authenticated account, auth profile, and Firebase config", true, Json.schema<EmptyReq>(), Json.schema<ProfileMeOut>()),
+        rpc_proc("account.handle.update", "Update the authenticated user's handle and optional display name", true, Json.schema<HandleUpdateReq>(), Json.schema<HandleUpdateOut>()),
+        rpc_proc("apikey.create", "Mint a new labeled API key and return the plaintext key once", true, Json.schema<ApiKeyCreateReq>(), Json.schema<ApiKeyCreateOut>()),
+        rpc_proc("apikey.list", "List redacted API keys owned by the authenticated account", true, Json.schema<EmptyReq>(), Json.schema<ApiKeyListOut>()),
+        rpc_proc("apikey.revoke", "Revoke an owned API key by its key ID", true, Json.schema<ApiKeyRevokeReq>(), Json.schema<ApiKeyRevokeOut>()),
+        rpc_proc("invite.preview", "Preview invite metadata and validity without consuming the token", false, Json.schema<InvitePreviewReq>(), Json.schema<InvitePreviewOut>()),
+        rpc_proc("invite.accept", "Accept a pending friend invite for the authenticated account", true, Json.schema<InviteAcceptReq>(), Json.schema<InviteAcceptOut>()),
+        rpc_proc("invite.list", "Fetch outgoing invites, bonus tier, and connected friends", true, Json.schema<EmptyReq>(), Json.schema<InviteDashboardOut>()),
+        rpc_proc("invite.revoke", "Revoke a pending friend invite owned by the caller", true, Json.schema<InviteRevokeReq>(), Json.schema<InviteRevokeOut>()),
     ];
 }
 
-test "acornpay_rpc_procs registers all 10 typed RPC procedures with valid schemas" {
+test "acornpay_rpc_procs registers all 22 typed RPC procedures with valid schemas" {
     let procs = acornpay_rpc_procs();
-    assert_eq(procs.len(), 10);
+    assert_eq(procs.len(), 22);
     let manifest = rpc_schema_manifest_json("acornpay", procs);
     assert(manifest.contains("\"protocol\":\"bitmunk-rpc/1.0\""));
     assert(manifest.contains("\"account.create\""));
@@ -138,6 +151,18 @@ test "acornpay_rpc_procs registers all 10 typed RPC procedures with valid schema
     assert(manifest.contains("\"dispute.submit\""));
     assert(manifest.contains("\"vault.unlock\""));
     assert(manifest.contains("\"audit.proof\""));
+    assert(manifest.contains("\"auth.config\""));
+    assert(manifest.contains("\"auth.google\""));
+    assert(manifest.contains("\"auth.logout\""));
+    assert(manifest.contains("\"account.profile\""));
+    assert(manifest.contains("\"account.handle.update\""));
+    assert(manifest.contains("\"apikey.create\""));
+    assert(manifest.contains("\"apikey.list\""));
+    assert(manifest.contains("\"apikey.revoke\""));
+    assert(manifest.contains("\"invite.preview\""));
+    assert(manifest.contains("\"invite.accept\""));
+    assert(manifest.contains("\"invite.list\""));
+    assert(manifest.contains("\"invite.revoke\""));
     let js = rpc_client_js(procs);
     assert(js.contains("window.rpc="));
 }

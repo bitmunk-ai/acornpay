@@ -1,0 +1,254 @@
+module auth_keys uses { cache, clock, crypto, env, fs, net, rand, secret.expose }
+import bm_odm.odm;
+import bm_web_kit.auth;
+import models;
+import auth_models;
+import store_read;
+
+@intent("Trim and strip ASCII control bytes from an API key label, requiring 1 to 60 bytes")
+pub fn sanitize_key_label(raw: Str) -> Result<Str, Str> {
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < raw.len() {
+        let b = raw.byte_at(i).unwrap_or(-1);
+        if b >= 32 && b != 127 {
+            sb.push(raw.slice(i, i + 1));
+        }
+        i = i + 1;
+    }
+    let clean = sb.finish().trim();
+    if clean.len() < 1 || clean.len() > 60 {
+        return .Err("E_ODM_VALIDATION: API key label must be 1 to 60 printable characters");
+    }
+    return .Ok(clean);
+}
+
+@intent("Sort ApiKeyView items descending by created_at_ms using in-memory insertion sort")
+fn sort_key_views_desc(items: List<ApiKeyView>) -> List<ApiKeyView> {
+    var out = items;
+    var i = 1;
+    while i < out.len() {
+        let cur = out[i];
+        var j = i;
+        while j > 0 && out[j - 1].created_at_ms < cur.created_at_ms {
+            out.set(j, out[j - 1]);
+            j = j - 1;
+        }
+        out.set(j, cur);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Mint a signed agent API key, persist only its SHA-256 hash and masked preview, and reveal it once")
+pub fn create_agent_api_key(
+    db: OdmDb,
+    acc_id: Str,
+    raw_label: Str,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> Result<ApiKeyCreateOut, Str> {
+    if !is_valid_doc_id(acc_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id");
+    }
+    let label = sanitize_key_label(raw_label)?;
+    let suffix = odm_new_id().replace("_", "-").slice(0, 16);
+    let key_id: DocId = "k_" + suffix;
+    let tok = issue_signed_api_key("ap-live", sk, key_id);
+    let preview = secret_masked_preview(tok);
+    let tok_sha = Secret.expose(tok, fn(raw_tok: Str) -> Str {
+        return crypto.sha256_hex(raw_tok);
+    });
+    let doc = ApiKeyDoc {
+        key_id: key_id,
+        account_id: acc_id,
+        label: label,
+        masked_preview: preview,
+        token_sha256: tok_sha,
+        revoked: false,
+        created_at_ms: now_ms,
+        revoked_at_ms: 0,
+    };
+    let saved = odm_create<ApiKeyDoc>(db, api_keys_col(), key_id, doc)?;
+    let raw_once = Secret.expose(tok, fn(raw_tok: Str) -> Str {
+        return raw_tok;
+    });
+    return .Ok(ApiKeyCreateOut {
+        key_id: saved.data.key_id,
+        label: saved.data.label,
+        api_key: raw_once,
+        masked_preview: saved.data.masked_preview,
+        created_at_ms: saved.data.created_at_ms,
+    });
+}
+
+@intent("List redacted API keys belonging to acc_id ordered newest-first")
+pub fn list_agent_api_keys(db: OdmDb, acc_id: Str) -> Result<List<ApiKeyView>, Str> {
+    if !is_valid_doc_id(acc_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id");
+    }
+    let q = odm_where([odm_eq_str("account_id", acc_id)], List.new<OdmOrder>(), 50);
+    let page = odm_query<ApiKeyDoc>(db, api_keys_col(), q)?;
+    var views = List.new<ApiKeyView>();
+    var i = 0;
+    while i < page.items.len() {
+        let d = page.items[i].data;
+        views.push(ApiKeyView {
+            key_id: d.key_id,
+            label: d.label,
+            masked_preview: d.masked_preview,
+            revoked: d.revoked,
+            created_at_ms: d.created_at_ms,
+        });
+        i = i + 1;
+    }
+    return .Ok(sort_key_views_desc(views));
+}
+
+@intent("Execute a single atomic revoke transaction, returning idor error on ownership mismatch")
+fn try_revoke_api_key(db: OdmDb, acc_id: Str, key_id: DocId, now_ms: TimestampMs) -> Result<ApiKeyRevokeOut, Str> {
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let doc = match odm_tx_get<ApiKeyDoc>(tx, api_keys_col(), key_id)? {
+            .Some(d) => d.data,
+            .None => { return .Err("E_ODM_NOT_FOUND: API key not found"); },
+        };
+        if doc.account_id != acc_id {
+            return .Err("E_FORBIDDEN: API key does not belong to authenticated account");
+        }
+        let next_doc = ApiKeyDoc {
+            key_id: doc.key_id,
+            account_id: doc.account_id,
+            label: doc.label,
+            masked_preview: doc.masked_preview,
+            token_sha256: doc.token_sha256,
+            revoked: true,
+            created_at_ms: doc.created_at_ms,
+            revoked_at_ms: now_ms,
+        };
+        match odm_tx_commit(tx, [odm_write_put<ApiKeyDoc>(api_keys_col(), key_id, next_doc)]) {
+            .Ok(_) => { return .Ok(ApiKeyRevokeOut { key_id: key_id, revoked: true }); },
+            .Err(ce) => {
+                if !is_conflict_err(ce) { return .Err(ce); }
+            },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: API key revocation contended after retries");
+}
+
+@intent("Revoke an owned API key atomically, recording IDOR attack telemetry on ownership mismatch")
+pub fn revoke_agent_api_key(db: OdmDb, acc_id: Str, key_id: Str, now_ms: TimestampMs) -> Result<ApiKeyRevokeOut, Str> {
+    if !is_valid_doc_id(acc_id) || !is_valid_doc_id(key_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id or key_id");
+    }
+    let clean_key: DocId = key_id;
+    return match try_revoke_api_key(db, acc_id, clean_key, now_ms) {
+        .Ok(res) => .Ok(res),
+        .Err(err) => {
+            if err.starts_with("E_FORBIDDEN:") {
+                record_blocked_attack(db, "idor_apikey", acc_id, "Blocked cross-account revoke on key " + clean_key, now_ms);
+            }
+            yield .Err(err);
+        },
+    };
+}
+
+@intent("Look up an ApiKeyDoc by verified key ID, accounting for k_ to k- normalization in signed tokens")
+fn lookup_api_key_doc(db: OdmDb, verified_id: Str) -> Option<ApiKeyDoc> {
+    if is_valid_doc_id(verified_id) {
+        match odm_get<ApiKeyDoc>(db, api_keys_col(), verified_id) {
+            .Ok(opt) => match opt {
+                .Some(doc) => { return .Some(doc.data); },
+                .None => {},
+            },
+            .Err(err) => { let _ignored = err.len(); },
+        }
+    }
+    if verified_id.starts_with("k-") {
+        let alt_id = "k_" + verified_id.slice(2, verified_id.len());
+        if is_valid_doc_id(alt_id) {
+            match odm_get<ApiKeyDoc>(db, api_keys_col(), alt_id) {
+                .Ok(opt) => match opt {
+                    .Some(doc) => { return .Some(doc.data); },
+                    .None => {},
+                },
+                .Err(err) => { let _ignored = err.len(); },
+            }
+        }
+    }
+    return .None;
+}
+
+@intent("Authenticate a signed ap-live bearer API key against persisted SHA-256 hash and revocation state")
+pub fn authenticate_agent_api_key(db: OdmDb, sk: Secret<Str>, bearer_tok: Secret<Str>) -> Option<Str> {
+    let verified_id = match verify_signed_api_key("ap-live", sk, bearer_tok) {
+        .Some(k) => k,
+        .None => { return .None; },
+    };
+    let doc = match lookup_api_key_doc(db, verified_id) {
+        .Some(d) => d,
+        .None => { return .None; },
+    };
+    if doc.revoked {
+        return .None;
+    }
+    let tok_sha = Secret.expose(bearer_tok, fn(raw_tok: Str) -> Str {
+        return crypto.sha256_hex(raw_tok);
+    });
+    if doc.token_sha256 != tok_sha {
+        return .None;
+    }
+    return .Some(doc.account_id);
+}
+
+test "auth_keys sanitizes labels, hashes keys, authenticates, sorts desc, and blocks IDOR revokes" {
+    assert_eq(sanitize_key_label("  CLI\r\nAgent\t1  ").unwrap_or(""), "CLIAgent1");
+    assert(sanitize_key_label("   \r\n  ").is_err());
+    assert(sanitize_key_label("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").is_err());
+
+    let db = odm_memory("acornpay-db", "auth_keys_test");
+    odm_reset_memory(db);
+    let sk = Secret.new("test-key-signing-secret");
+    let sk_other = Secret.new("wrong-key-signing-secret");
+    let fallback_out = ApiKeyCreateOut { key_id: "", label: "", api_key: "", masked_preview: "", created_at_ms: 0 };
+
+    let c1 = create_agent_api_key(db, "acc-1", "first", sk, 1000).unwrap_or(fallback_out);
+    let c2 = create_agent_api_key(db, "acc-1", "second", sk, 2000).unwrap_or(fallback_out);
+    assert(c1.key_id.starts_with("k_") && c1.api_key.starts_with("ap-live_"));
+    assert(c1.masked_preview.contains("...") && !c1.masked_preview.contains(c1.api_key));
+
+    let none_key: Option<OdmDoc<ApiKeyDoc>> = .None;
+    let stored_opt = odm_get<ApiKeyDoc>(db, api_keys_col(), c1.key_id).unwrap_or(none_key);
+    match stored_opt {
+        .Some(sd) => {
+            assert_eq(sd.data.token_sha256, crypto.sha256_hex(c1.api_key));
+            assert(sd.data.token_sha256 != c1.api_key);
+        },
+        .None => { assert(false); },
+    }
+
+    let listed = list_agent_api_keys(db, "acc-1").unwrap_or(List.new<ApiKeyView>());
+    assert_eq(listed.len(), 2);
+    assert_eq(listed[0].key_id, c2.key_id);
+    assert_eq(listed[1].key_id, c1.key_id);
+
+    assert_eq(authenticate_agent_api_key(db, sk, Secret.new(c1.api_key)).unwrap_or(""), "acc-1");
+    assert(authenticate_agent_api_key(db, sk_other, Secret.new(c1.api_key)).is_none());
+    assert(authenticate_agent_api_key(db, sk, Secret.new("ap-live_bad_sig")).is_none());
+
+    let idor = revoke_agent_api_key(db, "acc-2", c1.key_id, 2500);
+    assert(idor.is_err());
+    let attacks = list_recent_attacks(db, 10).unwrap_or(List.new<AttackEventDoc>());
+    assert_eq(attacks.len(), 1);
+    assert_eq(attacks[0].category, "idor_apikey");
+
+    let rev = revoke_agent_api_key(db, "acc-1", c1.key_id, 3000);
+    assert(rev.is_ok());
+    assert(authenticate_agent_api_key(db, sk, Secret.new(c1.api_key)).is_none());
+    assert_eq(authenticate_agent_api_key(db, sk, Secret.new(c2.api_key)).unwrap_or(""), "acc-1");
+}

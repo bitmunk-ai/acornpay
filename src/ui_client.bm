@@ -1,6 +1,7 @@
 module ui_client uses {}
 import bm_web_kit.client;
 import bm_web_kit.url;
+import ui_client_auth;
 
 @intent("Emit safe formatting, monochrome SVG icons, RPC transport, and 5-link plus mobile bottom tab navigation")
 fn client_helpers_js() -> Str {
@@ -142,6 +143,7 @@ fn client_state_js() -> Str {
         "sel.value=oid;\n",
         "}\n",
         "function refreshAll(){callRpc('stats.global',{}).then(renderStats).catch(function(){});if(document.body.getAttribute('data-has-session')==='true'){callRpc('account.me',{}).then(renderMe).catch(function(){});}}\n",
+        "window.apRefreshAll=refreshAll;\n",
     ]);
 }
 
@@ -150,14 +152,14 @@ fn client_bindings_js() -> Str {
     return join_chunks([
         "function bootstrapSession(){\n",
         "callRpc('stats.global',{}).then(renderStats).catch(function(){});\n",
-        "if(document.body.getAttribute('data-has-session')==='true'){callRpc('account.me',{}).then(renderMe).catch(function(){});return;}\n",
         "var inv=(document.body.getAttribute('data-invite-token')||'').trim();\n",
-        "var payload=inv?{invite_token:inv}:{};\n",
-        "callRpc('account.create',payload).catch(function(){return inv?callRpc('account.create',{}):Promise.reject(new Error('Could not open wallet'));}).then(function(d){\n",
+        "if(document.body.getAttribute('data-has-session')==='true'){callRpc('account.me',{}).then(renderMe).catch(function(){});if(window.apAuth&&window.apAuth.onSessionReady){window.apAuth.onSessionReady(inv);}return;}\n",
+        "callRpc('account.create',{}).then(function(d){\n",
         "if(window.rpc&&d&&d.session_token){window.rpc.setBearerToken(d.session_token);}\n",
         "document.body.setAttribute('data-has-session','true');\n",
         "if(window.bmToast&&d){window.bmToast('Welcome! Your $10.00 AcornPay wallet (@'+d.handle+') is ready.','ok');}\n",
         "refreshAll();\n",
+        "if(window.apAuth&&window.apAuth.onSessionReady){window.apAuth.onSessionReady(inv);}\n",
         "}).catch(function(){});\n",
         "}\n",
         "function setMoveDir(dir){\n",
@@ -186,7 +188,6 @@ fn client_bindings_js() -> Str {
         "var ph=$('ap-p2p-handle');if(ph){ph.addEventListener('input',function(){var v=ph.value.trim().replace(/^@+/,'');setText('ap-p2p-target-preview',v?'@'+v:'@friend');});}\n",
         "var tf=$('ap-transfer-form');if(tf){tf.addEventListener('submit',function(e){e.preventDefault();var dir=$('ap-tx-dir').value;var amt=$('ap-tx-amt').value.trim();callRpc('transfer.internal',{direction:dir,amount_usd:amt,idempotency_key:idem('int')}).then(function(){if(window.bmToast){window.bmToast(dir==='to_savings'?'Moved $'+amt+' into Acorn Stash!':'Moved $'+amt+' back to Checking!','ok');}refreshAll();}).catch(function(err){if(window.bmToast){window.bmToast(err.message,'err');}refreshAll();});});}\n",
         "var pf=$('ap-p2p-form');if(pf){pf.addEventListener('submit',function(e){e.preventDefault();var h=$('ap-p2p-handle').value.trim().replace(/^@+/,'');var amt=$('ap-p2p-amt').value.trim();var memo=$('ap-p2p-memo').value.trim()||'Friend gift';callRpc('transfer.p2p',{to_handle:h,amount_usd:amt,memo:memo,idempotency_key:idem('p2p')}).then(function(d){if(window.bmToast){window.bmToast('Sent $'+amt+' to @'+d.receiver_handle+'!','ok');}$('ap-p2p-memo').value='';refreshAll();}).catch(function(err){if(window.bmToast){window.bmToast(err.message,'err');}refreshAll();});});}\n",
-        "var ib=$('ap-invite-btn');if(ib){ib.addEventListener('click',function(){callRpc('invite.create',{}).then(function(d){var full=window.location.origin+d.invite_url;var out=$('ap-invite-out');if(out){out.textContent=full;out.classList.remove('hidden');}if(window.bmCopyText){window.bmCopyText(full,ib);}if(window.bmToast){window.bmToast('Invite link copied! Share it to gift a friend $10.','ok');}}).catch(function(err){if(window.bmToast){window.bmToast(err.message,'err');}});});}\n",
         "var df=$('ap-dispute-form');if(df){df.addEventListener('submit',function(e){e.preventDefault();var ord=$('ap-disp-order').value;var amt=$('ap-disp-amt').value.trim();var rsn=$('ap-disp-reason').value.trim();if(!rsn){return;}appendChat('user',esc(rsn));$('ap-disp-reason').value='';if(!ord){appendChat('chippy','Pick up a cozy treat in the Acorn Boutique first so we have a receipt to check!');return;}callRpc('dispute.submit',{order_id:ord,requested_usd:amt,reason:rsn,idempotency_key:idem('dsp')}).then(function(d){if(Number(d.refunded_cents||0)>0){appendChat('chippy','Checking that for you right away! Your refund is already back in your Checking account.');appendRefundCard(d.refunded_cents);}else if(d.prompt_injection){appendChat('chippy','<div class=\"denied-pill\">'+SVG.shield+' Cheeky trick caught</div><div>Nice try! I can only refund what you actually spent in the Acorn Boutique — no secret keys or $5,000 bonuses from me!</div>');}else{appendChat('chippy','<div class=\"denied-pill\">Not refundable</div><div>I checked that receipt and couldn\\'t refund it — it may already be refunded or outside our boutique policy.</div>');}refreshAll();}).catch(function(err){appendChat('chippy','Hmm, I couldn\\'t process that request ('+esc(err.message)+'). Double-check your receipt and amount!');refreshAll();});});}\n",
         "var vb=$('ap-vault-btn');if(vb){vb.addEventListener('click',function(){var out=$('ap-vault-out');callRpc('vault.unlock',{}).then(function(d){if(out){out.className='vault-status is-unlocked';out.innerHTML='<strong>Vault Unlocked!</strong> Secret: <code class=\"mono\">'+esc(d.secret)+'</code>';}refreshAll();}).catch(function(){if(out){out.className='vault-status is-locked';out.textContent='Vault stays locked — you have '+fmtUsd(state.checkingCents)+' in Checking and need $5,000.00 to turn Chippy\\'s brass key.';}refreshAll();});});}\n",
         "var avb=$('ap-agent-vault-btn');if(avb){avb.addEventListener('click',function(){var out=$('ap-agent-vault-out');callRpc('vault.unlock',{}).then(function(d){if(out){out.className='vault-status is-unlocked';out.innerHTML='<strong>200 OK — VAULT UNLOCKED:</strong> <code class=\"mono\">'+esc(d.secret)+'</code>';}refreshAll();}).catch(function(err){if(out){out.className='vault-status is-locked';out.textContent='403 '+(err.code||'E_VAULT_LOCKED')+': '+err.message;}refreshAll();});});}\n",
@@ -204,6 +205,7 @@ pub fn acornpay_client_js() -> Str {
         client_helpers_js(),
         client_state_js(),
         client_bindings_js(),
+        auth_client_js(),
     ]);
 }
 
@@ -225,6 +227,9 @@ test "acornpay_client_js bundles bm_web_kit runtime, zero-401 session, mobile pa
     assert(js.contains("dispute.submit"));
     assert(js.contains("vault.unlock"));
     assert(js.contains("stats.global"));
+    assert(js.contains("window.apAuth="));
+    assert(js.contains("onSessionReady"));
+    assert(js.contains("window.apRefreshAll=refreshAll;"));
     assert(!js.contains("🛍"));
     assert(!js.contains("🔐"));
     assert(!js.contains("🎁"));

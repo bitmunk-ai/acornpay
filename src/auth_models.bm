@@ -1,0 +1,288 @@
+module auth_models uses {}
+import bm_odm.odm;
+import models;
+
+@intent("Account authentication profile linking an AcornPay account to guest or Google identity and invite attribution")
+pub struct AuthProfileDoc {
+    pub account_id: DocId,
+    pub auth_provider: Str,
+    pub google_uid: Str,
+    pub email: Str,
+    pub display_name: Str,
+    pub avatar_url: Str,
+    pub invited_by_account_id: Str,
+    pub invited_by_handle: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+} where self.auth_provider == "guest" || self.auth_provider == "google"
+
+@intent("Lookup record binding a Firebase Google UID uniquely to an AcornPay account ID")
+pub struct GoogleIdentityDoc {
+    pub google_key: DocId,
+    pub google_uid: Str,
+    pub account_id: DocId,
+    pub email: Str,
+    pub created_at_ms: TimestampMs,
+} where self.google_uid != "" && self.account_id != ""
+
+@intent("Hashed API key record storing only SHA-256 digest and masked preview, never the raw key")
+pub struct ApiKeyDoc {
+    pub key_id: DocId,
+    pub account_id: DocId,
+    pub label: Str,
+    pub masked_preview: Str,
+    pub token_sha256: Str,
+    pub revoked: Bool,
+    pub created_at_ms: TimestampMs,
+    pub revoked_at_ms: TimestampMs,
+} where self.label != "" && self.masked_preview != "" && self.token_sha256 != ""
+
+@intent("Extended invite metadata tracking optional note, lifecycle status, and claim attribution")
+pub struct InviteMetaDoc {
+    pub invite_id: DocId,
+    pub inviter_account_id: DocId,
+    pub inviter_handle: Str,
+    pub note: Str,
+    pub status: Str,
+    pub claimed_by_account_id: Str,
+    pub claimed_by_handle: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+} where self.inviter_handle != "" && (self.status == "pending" || self.status == "claimed" || self.status == "revoked")
+
+@intent("Declare typed auth_profiles collection")
+pub fn auth_profiles_col() -> OdmCol<AuthProfileDoc> {
+    return odm_col_typed<AuthProfileDoc>("auth_profiles", "created_at_ms,updated_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Construct a default guest AuthProfileDoc with optional inviter attribution")
+pub fn guest_auth_profile(
+    acc_id: DocId,
+    invited_by_id: Str,
+    invited_by_handle: Str,
+    now_ms: TimestampMs,
+) -> AuthProfileDoc {
+    return AuthProfileDoc {
+        account_id: acc_id,
+        auth_provider: "guest",
+        google_uid: "",
+        email: "",
+        display_name: "",
+        avatar_url: "",
+        invited_by_account_id: invited_by_id,
+        invited_by_handle: invited_by_handle,
+        created_at_ms: now_ms,
+        updated_at_ms: now_ms,
+    };
+}
+
+@intent("Declare typed google_identities collection")
+pub fn google_identities_col() -> OdmCol<GoogleIdentityDoc> {
+    return odm_col_typed<GoogleIdentityDoc>("google_identities", "created_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Declare typed api_keys collection")
+pub fn api_keys_col() -> OdmCol<ApiKeyDoc> {
+    return odm_col_typed<ApiKeyDoc>("api_keys", "created_at_ms,revoked_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Declare typed invite_meta collection")
+pub fn invite_meta_col() -> OdmCol<InviteMetaDoc> {
+    return odm_col_typed<InviteMetaDoc>("invite_meta", "created_at_ms,updated_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Public Firebase Web SDK configuration exposed by auth.config")
+pub struct FirebaseWebConfig {
+    pub enabled: Bool,
+    pub api_key: Str,
+    pub auth_domain: Str,
+    pub project_id: Str,
+    pub app_id: Str,
+}
+
+@intent("Typed RPC request to sign in or link an AcornPay account via Firebase Google ID token")
+pub struct AuthGoogleReq {
+    pub id_token: Str,
+    pub desired_handle: Option<Str>,
+    pub invite_token: Option<Str>,
+} where self.id_token != ""
+
+@intent("Typed RPC response returned after successful Google sign-in or account linking")
+pub struct AuthGoogleOut {
+    pub account: AccountDoc,
+    pub profile: AuthProfileDoc,
+    pub session_token: Str,
+    pub mode: Str,
+    pub invite_applied: Bool,
+}
+
+@intent("Typed RPC response confirming session sign-out")
+pub struct AuthLogoutOut {
+    pub signed_out: Bool,
+}
+
+@intent("Typed RPC response returning the authenticated account, profile, and Firebase config")
+pub struct ProfileMeOut {
+    pub account: AccountDoc,
+    pub profile: AuthProfileDoc,
+    pub firebase: FirebaseWebConfig,
+}
+
+@intent("Typed RPC request to update the authenticated user's handle and optional display name")
+pub struct HandleUpdateReq {
+    pub handle: Str,
+    pub display_name: Option<Str>,
+} where self.handle != ""
+
+@intent("Typed RPC response returning the updated account and auth profile")
+pub struct HandleUpdateOut {
+    pub account: AccountDoc,
+    pub profile: AuthProfileDoc,
+}
+
+@intent("Typed RPC request to mint a new labeled API key")
+pub struct ApiKeyCreateReq {
+    pub label: Str,
+} where self.label != ""
+
+@intent("Typed RPC response returning a newly created API key once along with its masked preview")
+pub struct ApiKeyCreateOut {
+    pub key_id: Str,
+    pub label: Str,
+    pub api_key: Str,
+    pub masked_preview: Str,
+    pub created_at_ms: TimestampMs,
+}
+
+@intent("Redacted API key summary suitable for listing without exposing secret material")
+pub struct ApiKeyView {
+    pub key_id: Str,
+    pub label: Str,
+    pub masked_preview: Str,
+    pub revoked: Bool,
+    pub created_at_ms: TimestampMs,
+}
+
+@intent("Typed RPC response containing the caller's redacted API keys")
+pub struct ApiKeyListOut {
+    pub keys: List<ApiKeyView>,
+}
+
+@intent("Typed RPC request to revoke an owned API key by ID")
+pub struct ApiKeyRevokeReq {
+    pub key_id: Str,
+} where self.key_id != ""
+
+@intent("Typed RPC response confirming API key revocation")
+pub struct ApiKeyRevokeOut {
+    pub key_id: Str,
+    pub revoked: Bool,
+}
+
+@intent("Typed RPC request to create a friend invite with an optional personal note")
+pub struct InviteCreateV2Req {
+    pub note: Option<Str>,
+}
+
+@intent("Typed RPC request to preview a friend invite token without consuming it")
+pub struct InvitePreviewReq {
+    pub invite_token: Str,
+} where self.invite_token != ""
+
+@intent("Typed RPC response describing invite validity, status, inviter handle, and note")
+pub struct InvitePreviewOut {
+    pub valid: Bool,
+    pub status: Str,
+    pub invite_id: Str,
+    pub inviter_handle: Str,
+    pub note: Str,
+}
+
+@intent("Typed RPC request to accept a friend invite for the authenticated account")
+pub struct InviteAcceptReq {
+    pub invite_token: Str,
+} where self.invite_token != ""
+
+@intent("Typed RPC response confirming invite acceptance and updated account")
+pub struct InviteAcceptOut {
+    pub accepted: Bool,
+    pub inviter_handle: Str,
+    pub account: AccountDoc,
+}
+
+@intent("Typed RPC request to revoke a pending invite owned by the caller")
+pub struct InviteRevokeReq {
+    pub invite_id: Str,
+} where self.invite_id != ""
+
+@intent("Typed RPC response confirming invite revocation status")
+pub struct InviteRevokeOut {
+    pub invite_id: Str,
+    pub status: Str,
+}
+
+@intent("Summary view of an outgoing invite link in the invite dashboard")
+pub struct InviteItemView {
+    pub invite_id: Str,
+    pub token: Str,
+    pub invite_url: Str,
+    pub note: Str,
+    pub status: Str,
+    pub claimed_by_handle: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+}
+
+@intent("Connected friend entry derived from claimed invites or inviter attribution")
+pub struct FriendView {
+    pub account_id: Str,
+    pub handle: Str,
+    pub relation: Str,
+    pub since_ms: TimestampMs,
+}
+
+@intent("Typed RPC response aggregating invite attribution, bonus tier, outgoing invites, and friends")
+pub struct InviteDashboardOut {
+    pub invited_by_handle: Str,
+    pub invite_bonus_tier: Int,
+    pub invites: List<InviteItemView>,
+    pub friends: List<FriendView>,
+}
+
+test "auth_models collection descriptors and guest_auth_profile work cleanly" {
+    assert_eq(auth_profiles_col().path, "auth_profiles");
+    assert_eq(auth_profiles_col().ts_fields_csv, "created_at_ms,updated_at_ms");
+    assert_eq(google_identities_col().path, "google_identities");
+    assert_eq(google_identities_col().ts_fields_csv, "created_at_ms");
+    assert_eq(api_keys_col().path, "api_keys");
+    assert_eq(api_keys_col().ts_fields_csv, "created_at_ms,revoked_at_ms");
+    assert_eq(invite_meta_col().path, "invite_meta");
+    assert_eq(invite_meta_col().ts_fields_csv, "created_at_ms,updated_at_ms");
+    let gp = guest_auth_profile("acc-42", "acc-1", "alice", 1700000000000);
+    assert_eq(gp.account_id, "acc-42");
+    assert_eq(gp.auth_provider, "guest");
+    assert_eq(gp.google_uid, "");
+    assert_eq(gp.email, "");
+    assert_eq(gp.display_name, "");
+    assert_eq(gp.avatar_url, "");
+    assert_eq(gp.invited_by_account_id, "acc-1");
+    assert_eq(gp.invited_by_handle, "alice");
+    assert_eq(gp.created_at_ms, 1700000000000);
+    assert_eq(gp.updated_at_ms, 1700000000000);
+    let gid = GoogleIdentityDoc {
+        google_key: "g-1", google_uid: "uid-abc", account_id: "acc-42",
+        email: "dev@example.com", created_at_ms: 100,
+    };
+    assert_eq(gid.google_uid, "uid-abc");
+    let key = ApiKeyDoc {
+        key_id: "k-1", account_id: "acc-42", label: "cli", masked_preview: "ap_...1234",
+        token_sha256: "abc123", revoked: false, created_at_ms: 100, revoked_at_ms: 0,
+    };
+    assert_eq(key.revoked, false);
+    let im = InviteMetaDoc {
+        invite_id: "inv-1", inviter_account_id: "acc-1", inviter_handle: "alice",
+        note: "welcome", status: "pending", claimed_by_account_id: "",
+        claimed_by_handle: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    assert_eq(im.status, "pending");
+}

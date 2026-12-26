@@ -37,6 +37,18 @@ pub fn map_domain_rpc_err(proc_name: Str, err: Str) -> HttpResponse {
     if err.starts_with("E_INVITE_ALREADY_USED") {
         return rpc_err(409, proc_name, "E_INVITE_ALREADY_USED", err);
     }
+    if err.starts_with("E_INVITE_SELF") {
+        return rpc_err(400, proc_name, "E_INVITE_SELF", err);
+    }
+    if err.starts_with("E_INVITE_ALREADY_CLAIMED_BY_ACCOUNT") {
+        return rpc_err(409, proc_name, "E_INVITE_ALREADY_CLAIMED_BY_ACCOUNT", err);
+    }
+    if err.starts_with("E_AUTH_UNCONFIGURED") {
+        return rpc_err(503, proc_name, "E_AUTH_UNCONFIGURED", err);
+    }
+    if err.starts_with("E_UNAUTHORIZED") {
+        return rpc_err(401, proc_name, "E_UNAUTHORIZED", err);
+    }
     if err.starts_with("E_INVITE_INVALID") {
         return rpc_err(400, proc_name, "E_INVITE_INVALID", err);
     }
@@ -245,4 +257,8 @@ test "rpc_mutations handles transfers, purchases, P2P cap, invites, disputes, an
     assert(r_v.status == 403 && r_v.body.contains("\"code\":\"E_VAULT_LOCKED\"") && !r_v.body.contains("E_VAULT_LOCKED: "));
     assert(map_domain_rpc_err("p", "E_P2P_CAP_EXCEEDED: cap").body.contains("E_P2P_CAP_EXCEEDED"));
     assert_eq(map_domain_rpc_err("p", "E_HANDLE_TAKEN: dup").status, 409);
+    assert_eq(map_domain_rpc_err("p", "E_INVITE_SELF: self").status, 400);
+    assert_eq(map_domain_rpc_err("p", "E_INVITE_ALREADY_CLAIMED_BY_ACCOUNT: dup").status, 409);
+    assert_eq(map_domain_rpc_err("p", "E_AUTH_UNCONFIGURED: off").status, 503);
+    assert_eq(map_domain_rpc_err("p", "E_UNAUTHORIZED: bad").status, 401);
 }

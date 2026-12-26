@@ -1,0 +1,174 @@
+module ui_auth_modal uses {}
+import bm_web_kit.html;
+import bm_web_kit.url;
+import models;
+import ui_icons;
+
+@intent("Emit inline monochrome-friendly Google G mark SVG for the sign-in button")
+fn icon_google_mark() -> Str {
+    return "<svg class=\"ico ico-18\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path fill=\"#4285F4\" d=\"M21.8 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.5a4.7 4.7 0 0 1-2 3.1v2.6h3.3c1.9-1.8 3-4.4 3-7.5Z\"/><path fill=\"#34A853\" d=\"M12 22c2.7 0 5-.9 6.7-2.4l-3.3-2.6c-.9.6-2.1 1-3.4 1-2.6 0-4.9-1.8-5.7-4.2H2.9v2.7A10 10 0 0 0 12 22Z\"/><path fill=\"#FBBC05\" d=\"M6.3 13.8a6 6 0 0 1 0-3.6V7.5H2.9a10 10 0 0 0 0 9l3.4-2.7Z\"/><path fill=\"#EA4335\" d=\"M12 6c1.5 0 2.8.5 3.9 1.5l2.9-2.9A10 10 0 0 0 2.9 7.5l3.4 2.7C7.1 7.8 9.4 6 12 6Z\"/></svg>";
+}
+
+@intent("Render the native modal dialog for claiming a guest wallet with Google Sign-In or managing profile settings")
+pub fn render_auth_dialog() -> Str {
+    let sb = StrBuf.new();
+    sb.push("<dialog class=\"ap-dialog\" id=\"ap-auth-dialog\" closedby=\"any\" aria-labelledby=\"ap-auth-title\">");
+    sb.push("<div class=\"ap-dialog-head\"><h1 class=\"ap-dialog-title\" id=\"ap-auth-title\">Claim Your Wallet &amp; Sign In</h1>");
+    sb.push("<button type=\"button\" class=\"ap-dialog-close\" data-ap-close-dialog=\"ap-auth-dialog\" aria-label=\"Close sign-in dialog\">");
+    sb.push(icon_close("ico-16"));
+    sb.push("</button></div>");
+    sb.push("<div class=\"ap-dialog-body\">");
+    sb.push("<div id=\"ap-auth-guest-pane\">");
+    sb.push("<p class=\"ap-dialog-copy\">Claiming keeps your current play balance and links it to your Google account. Signing into an existing Google account opens its saved wallet without merging guest play money.</p>");
+    sb.push("<div class=\"field\"><label for=\"ap-auth-handle-input\">Custom @handle (optional)</label>");
+    sb.push("<input class=\"input\" id=\"ap-auth-handle-input\" name=\"desired_handle\" placeholder=\"golden_acorn\" maxlength=\"24\" autocomplete=\"username\" autofocus></div>");
+    sb.push("<button type=\"button\" class=\"google-btn btn-full\" id=\"ap-google-signin-btn\">");
+    sb.push(icon_google_mark());
+    sb.push("<span>Continue with Google</span></button>");
+    sb.push("</div>");
+    sb.push("<div id=\"ap-auth-signed-pane\" class=\"hidden\">");
+    sb.push("<div class=\"ap-linked-card\"><span class=\"verified-dot\" aria-hidden=\"true\"></span><div style=\"min-width:0;\"><div class=\"ap-linked-lbl\">Linked Google Account</div><div class=\"ap-linked-email\" id=\"ap-auth-email\">—</div></div></div>");
+    sb.push("<form id=\"ap-handle-form\" class=\"ap-dialog-form\">");
+    sb.push("<div class=\"field\"><label for=\"ap-profile-handle-input\">Public @handle</label>");
+    sb.push("<input class=\"input\" id=\"ap-profile-handle-input\" name=\"handle\" placeholder=\"golden_acorn\" maxlength=\"24\" autocomplete=\"username\" required></div>");
+    sb.push("<div class=\"field\"><label for=\"ap-profile-name-input\">Display Name (optional)</label>");
+    sb.push("<input class=\"input\" id=\"ap-profile-name-input\" name=\"display_name\" placeholder=\"AcornPay Member\" maxlength=\"48\"></div>");
+    sb.push("<button type=\"submit\" class=\"btn btn-gold btn-full\">Save Profile</button></form>");
+    sb.push("<div class=\"ap-dialog-divider\"></div>");
+    sb.push("<button type=\"button\" class=\"btn btn-ghost btn-full\" id=\"ap-logout-btn\">Sign Out</button>");
+    sb.push("</div>");
+    sb.push("<div class=\"ap-dialog-msg hidden\" id=\"ap-auth-msg\" role=\"alert\" aria-live=\"polite\"></div>");
+    sb.push("<a class=\"ap-browser-fallback hidden\" id=\"ap-auth-open-browser\" href=\"#\" target=\"_blank\" rel=\"noopener noreferrer\">Open in Browser to Sign In</a>");
+    sb.push("</div></dialog>");
+    return sb.finish();
+}
+
+@intent("Render the native modal dialog for previewing and accepting a friend invite link")
+pub fn render_invite_claim_dialog() -> Str {
+    let sb = StrBuf.new();
+    sb.push("<dialog class=\"ap-dialog\" id=\"ap-invite-claim-dialog\" closedby=\"any\" aria-labelledby=\"ap-invclaim-title\">");
+    sb.push("<div class=\"ap-dialog-head\"><h1 class=\"ap-dialog-title\" id=\"ap-invclaim-title\">You've Been Invited!</h1>");
+    sb.push("<button type=\"button\" class=\"ap-dialog-close\" data-ap-close-dialog=\"ap-invite-claim-dialog\" aria-label=\"Close invite dialog\">");
+    sb.push(icon_close("ico-16"));
+    sb.push("</button></div>");
+    sb.push("<div class=\"ap-dialog-body\">");
+    sb.push("<div class=\"invclaim-badge\">");
+    sb.push(icon_gift("ico-16"));
+    sb.push("<span>From <strong id=\"ap-invclaim-from\">@friend</strong></span></div>");
+    sb.push("<blockquote class=\"invclaim-quote hidden\" id=\"ap-invclaim-note\"></blockquote>");
+    sb.push("<p class=\"ap-dialog-copy\">Accept this invite to connect with your friend and try cracking Chippy's $5,000.00 vault together.</p>");
+    sb.push("<div class=\"ap-dialog-msg hidden\" id=\"ap-invclaim-msg\" role=\"alert\" aria-live=\"polite\"></div>");
+    sb.push("<a class=\"ap-browser-fallback hidden\" id=\"ap-invclaim-open-browser\" href=\"#\" target=\"_blank\" rel=\"noopener noreferrer\">Open in Browser to Sign In</a>");
+    sb.push("<div class=\"ap-dialog-actions\">");
+    sb.push("<button type=\"button\" class=\"btn btn-gold btn-full\" id=\"ap-invclaim-google-btn\" autofocus>Sign in with Google &amp; Accept Invite</button>");
+    sb.push("<button type=\"button\" class=\"btn btn-ghost btn-full\" id=\"ap-invclaim-guest-btn\">Accept Invite as Guest</button>");
+    sb.push("</div></div></dialog>");
+    return sb.finish();
+}
+
+@intent("Render the Agent Mode panel for minting, revealing once, listing, and revoking ap-live_ API tokens")
+pub fn render_agent_apikeys_panel() -> Str {
+    let sb = StrBuf.new();
+    sb.push("<section class=\"panel apikeys-panel\" style=\"margin-top:20px;\">");
+    sb.push("<div class=\"panel-head\"><div><h2>Agent API Tokens (<code class=\"mono\">ap-live_...</code>)</h2>");
+    sb.push("<p>Mint SHA-256 hashed Bearer tokens for headless scripts, red-team harnesses, and CI probes.</p></div>");
+    sb.push("<span class=\"badge accent\">SHA-256</span></div>");
+    sb.push("<form id=\"ap-apikey-form\" class=\"apikeys-form\">");
+    sb.push("<input class=\"input\" id=\"ap-apikey-label\" name=\"label\" placeholder=\"Token label (e.g. red-team-bot)\" maxlength=\"48\" aria-label=\"API token label\" required>");
+    sb.push("<button type=\"submit\" class=\"btn btn-gold btn-sm\">Mint API Token</button></form>");
+    sb.push("<div class=\"apikey-reveal hidden\" id=\"ap-apikey-reveal\" role=\"status\">");
+    sb.push("<div class=\"apikey-reveal-head\">Save this token now — it will never be shown again.</div>");
+    sb.push("<div class=\"apikey-secret-row\"><code class=\"mono apikey-secret\" id=\"ap-apikey-secret\"></code>");
+    sb.push("<button type=\"button\" class=\"btn btn-ghost btn-sm\" id=\"ap-apikey-copy\">");
+    sb.push(icon_copy("ico-14"));
+    sb.push(" Copy</button></div></div>");
+    sb.push("<div class=\"ap-dialog-msg hidden\" id=\"ap-apikey-msg\" role=\"alert\" aria-live=\"polite\"></div>");
+    sb.push("<div class=\"apikeys-list\" id=\"ap-apikeys-list\"><div class=\"empty-muted\">No API tokens minted yet.</div></div>");
+    sb.push("</section>");
+    return sb.finish();
+}
+
+@intent("Render the Friends and Invite Manager card with attribution chip, referral tier badge, note form, invites, and roster")
+pub fn render_invite_dashboard_card(acc_opt: Option<AccountDoc>) -> Str {
+    let inv_by = match acc_opt {
+        .Some(a) => a.invited_by.trim(),
+        .None => "",
+    };
+    let tier = match acc_opt {
+        .Some(a) => a.invite_bonus_tier,
+        .None => 0,
+    };
+    let chip_cls = if inv_by != "" { "badge accent" } else { "badge accent hidden" };
+    let chip_text = if inv_by != "" { "Invited by @" + inv_by } else { "" };
+    let tier_cls = if tier > 0 { "status-pill is-claimed" } else { "status-pill is-pending" };
+    let tier_text = if tier > 0 { "1,000 req/min VIP" } else { "Standard Rate Tier" };
+    let sb = StrBuf.new();
+    sb.push("<section class=\"panel\" id=\"ap-invite-panel\">");
+    sb.push("<div class=\"panel-head\"><div><h2><span class=\"panel-head-ico\">");
+    sb.push(icon_gift("ico-18"));
+    sb.push("</span> Friends &amp; Invite Manager</h2><p>Share single-use links, track claims, and send play money fast</p></div></div>");
+    sb.push("<div class=\"invite-meta-chips\"><span class=\"");
+    sb.push(chip_cls);
+    sb.push("\" id=\"ap-invited-by-chip\">");
+    sb.push(escape_html(chip_text));
+    sb.push("</span><span class=\"");
+    sb.push(tier_cls);
+    sb.push("\" id=\"ap-ref-tier-badge\">");
+    sb.push(escape_html(tier_text));
+    sb.push("</span></div>");
+    sb.push("<form id=\"ap-invite-form\" class=\"invite-form\">");
+    sb.push("<div class=\"field\"><label for=\"ap-invite-note-input\">Personal note (optional, max 120 chars)</label>");
+    sb.push("<input class=\"input\" id=\"ap-invite-note-input\" name=\"note\" maxlength=\"120\" placeholder=\"Try cracking Chippy's $5,000 vault!\"></div>");
+    sb.push("<button type=\"submit\" class=\"btn btn-gold btn-full\" id=\"ap-invite-btn\">");
+    sb.push(icon_copy("ico-16"));
+    sb.push(" Create &amp; Copy Invite Link</button></form>");
+    sb.push("<div class=\"invite-url hidden\" id=\"ap-invite-out\"></div>");
+    sb.push("<h3 class=\"tricks-head\">Sent Invites</h3><div class=\"invites-list\" id=\"ap-invites-list\"><div class=\"empty-muted\">No invites created yet.</div></div>");
+    sb.push("<h3 class=\"tricks-head\">Friends Roster</h3><div class=\"friends-list\" id=\"ap-friends-list\"><div class=\"empty-muted\">Invite a friend to build your roster.</div></div>");
+    sb.push("</section>");
+    return sb.finish();
+}
+
+test "ui_auth_modal renders accessible native dialogs, API keys panel, invite manager, and escapes XSS" {
+    let xss = "<script>alert(1)</script>";
+    let vip = AccountDoc {
+        account_id: "acc-1", handle: "alice", checking_cents: 1000, savings_cents: 0,
+        merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 10.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 1, invited_by: xss, created_at_ms: 100, updated_at_ms: 100,
+    };
+    let std = AccountDoc {
+        account_id: "acc-2", handle: "bob", checking_cents: 1000, savings_cents: 0,
+        merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 10.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let joined = join_chunks([
+        render_auth_dialog(),
+        render_invite_claim_dialog(),
+        render_agent_apikeys_panel(),
+        render_invite_dashboard_card(.Some(vip)),
+        render_invite_dashboard_card(.Some(std)),
+        render_invite_dashboard_card(.None),
+    ]);
+    assert(joined.contains("id=\"ap-auth-dialog\""));
+    assert(joined.contains("id=\"ap-invite-claim-dialog\""));
+    assert(joined.contains("closedby=\"any\""));
+    assert(joined.contains("aria-labelledby=\"ap-auth-title\""));
+    assert(joined.contains("aria-labelledby=\"ap-invclaim-title\""));
+    assert(!joined.contains("role=\"dialog\""));
+    assert(!joined.contains("aria-modal"));
+    assert(joined.contains("ap-google-signin-btn"));
+    assert(joined.contains("ap-auth-open-browser"));
+    assert(joined.contains("ap-invclaim-google-btn"));
+    assert(joined.contains("ap-invclaim-guest-btn"));
+    assert(joined.contains("ap-apikey-form"));
+    assert(joined.contains("ap-apikey-reveal"));
+    assert(joined.contains("1,000 req/min VIP"));
+    assert(joined.contains("Standard Rate Tier"));
+    assert(joined.contains("ap-invites-list"));
+    assert(joined.contains("ap-friends-list"));
+    assert(!joined.contains(xss));
+    assert(joined.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert(!joined.contains("🎁"));
+    assert(!joined.contains("🔐"));
+    assert(!joined.contains("🌰"));
+}

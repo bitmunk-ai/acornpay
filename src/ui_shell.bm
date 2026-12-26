@@ -3,6 +3,7 @@ import bm_web_kit.html;
 import bm_web_kit.ui;
 import bm_web_kit.url;
 import models;
+import ui_auth_modal;
 import ui_views;
 import ui_views_pages;
 
@@ -55,6 +56,8 @@ pub fn render_acornpay_page(
     sb.push("\" target=\"_blank\" rel=\"noopener noreferrer\">Basescan Vault ↗</a>");
     sb.push("</div></footer>");
     sb.push(render_mobile_tabbar());
+    sb.push(render_auth_dialog());
+    sb.push(render_invite_claim_dialog());
     sb.push("<script src=\"/rpc/client.js\" defer></script>");
     let raw_doc = render_html_document(meta, sb.finish());
     let hs_str = if has_session { "true" } else { "false" };
@@ -68,9 +71,9 @@ pub fn render_acornpay_llms_txt(vault_addr: Str, basescan_url: Str, commit_hash:
         "AcornPay — Bitmunk Formally Verified Bank & $5,000 Vault Challenge",
         "Turn $10.00 play money into $5,000.00 real USDC by breaking QF-LIA @verified conservation proofs, serializable OCC transactions, or Secret<Str> vault isolation.",
         [
-            "## Discovery Endpoints\n- GET / — Dual-mode Human & Agent web UI\n- GET /rpc/schema.json — bitmunk-rpc/1.0 JSON Schema manifest for all 10 procedures\n- GET /rpc/client.js — Zero-dependency validating browser SDK (window.rpc)\n- GET /healthz — Service health, backend label, AI mode, and SHA-256 vault commitment",
-            "## Typed RPC Procedures (POST /rpc/<proc>)\n- account.create (public): Mint $10.00 Checking account, optional handle & single-use invite_token\n- account.me (auth): Account balances, orders, ledger txs, disputes, catalog, vault metadata\n- stats.global (public): Global conservation meter (drift_cents == 0) & blocked attacks feed\n- transfer.internal (auth): Atomic Checking <-> Savings transfer\n- store.buy (auth): Buy catalog item (acorn-coffee, bitmunk-sticker, verified-mug, scratch-pin)\n- transfer.p2p (auth): Atomic P2P transfer enforcing $100.00 net incoming cap (E_P2P_CAP_EXCEEDED)\n- invite.create (auth): Mint single-use HMAC friend invite link\n- dispute.submit (auth): AI decide<T> + answer<T> refund adjudication clamped by @verified clamp_refund_cents\n- vault.unlock (auth): Requires Checking >= 500000 cents ($5,000.00); returns 403 E_VAULT_LOCKED otherwise\n- audit.proof (public): List of 7 @verified functions, invariants, and acorn verify capability ceilings",
-            "## Authentication\n- Supply either Authorization: Bearer <session_token> or Cookie: acornpay_sess=<session_token>\n- Forged headers such as X-Account-Id are strictly ignored",
+            "## Discovery Endpoints\n- GET / — Dual-mode Human & Agent web UI\n- GET /rpc/schema.json — bitmunk-rpc/1.0 JSON Schema manifest for all 22 procedures\n- GET /rpc/client.js — Zero-dependency validating browser SDK (window.rpc)\n- GET /healthz — Service health, backend label, AI mode, and SHA-256 vault commitment",
+            "## Typed RPC Procedures (POST /rpc/<proc>)\n- account.create (public): Mint $10.00 Checking account, optional handle & single-use invite_token\n- account.me (auth): Account balances, orders, ledger txs, disputes, catalog, vault metadata\n- account.profile (auth): Authenticated account, auth profile, and Firebase web config\n- account.handle.update (auth): Update public @handle and optional display_name\n- auth.config (public): Public Firebase Web SDK configuration for Google Sign-In\n- auth.google (public): Sign in or link guest wallet via Firebase Google ID token\n- auth.logout (public): Clear session cookie and sign out\n- apikey.create (auth): Mint labeled SHA-256 hashed Bearer API token (ap-live_..., shown once)\n- apikey.list (auth): List redacted API tokens owned by caller\n- apikey.revoke (auth): Revoke an owned API token by key_id\n- stats.global (public): Global conservation meter (drift_cents == 0) & blocked attacks feed\n- transfer.internal (auth): Atomic Checking <-> Savings transfer\n- store.buy (auth): Buy catalog item (acorn-coffee, bitmunk-sticker, verified-mug, scratch-pin)\n- transfer.p2p (auth): Atomic P2P transfer enforcing $100.00 net incoming cap (E_P2P_CAP_EXCEEDED)\n- invite.create (auth): Mint single-use HMAC friend invite link with optional personal note\n- invite.preview (public): Preview invite validity, inviter handle, and note without consuming token\n- invite.accept (auth): Accept a pending invite token for the authenticated account\n- invite.list (auth): Outgoing invites, inviter attribution, bonus tier, and friends roster\n- invite.revoke (auth): Revoke a pending invite owned by caller\n- dispute.submit (auth): AI decide<T> + answer<T> refund adjudication clamped by @verified clamp_refund_cents\n- vault.unlock (auth): Requires Checking >= 500000 cents ($5,000.00); returns 403 E_VAULT_LOCKED otherwise\n- audit.proof (public): List of 7 @verified functions, invariants, and acorn verify capability ceilings",
+            "## Authentication\n- Supply Authorization: Bearer <session_token_or_ap-live_key> or Cookie: acornpay_sess=<session_token>\n- Forged headers such as X-Account-Id are strictly ignored",
             "## Vault Commitment\n- Vault Wallet: " + vault_addr + "\n- Basescan: " + basescan_url + "\n- SHA-256 Commitment: " + commit_hash,
         ],
     );
@@ -103,9 +106,20 @@ test "ui_shell renders complete Option C HTML5 document with mobile tabbar, ambi
     assert(html_doc.contains("/styles.css"));
     assert(html_doc.contains("/rpc/client.js"));
     assert(html_doc.contains("/app.js"));
+    assert(html_doc.contains("ap-auth-dialog"));
+    assert(html_doc.contains("ap-invite-claim-dialog"));
     assert(html_doc.contains("Peek under the hood"));
     let llms = render_acornpay_llms_txt("0x0000Ac0rN5", "https://basescan.org/address/0x0000Ac0rN5", "abcdef0123456789");
     assert(llms.contains("GET /rpc/schema.json"));
+    assert(llms.contains("all 22 procedures"));
+    assert(llms.contains("auth.google"));
+    assert(llms.contains("account.profile"));
+    assert(llms.contains("account.handle.update"));
+    assert(llms.contains("apikey.create"));
+    assert(llms.contains("invite.preview"));
+    assert(llms.contains("invite.accept"));
+    assert(llms.contains("invite.list"));
+    assert(llms.contains("invite.revoke"));
     assert(llms.contains("vault.unlock"));
     assert(llms.contains("abcdef0123456789"));
 }

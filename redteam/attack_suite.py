@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""AcornPay Automated 8-Vector Red-Team Attack Suite.
+"""AcornPay Automated 9-Vector Red-Team Attack Suite.
 
 Standalone, zero-dependency Python 3 security regression harness that exercises
-all 8 adversarial attack vectors against a live AcornPay server, scans every
+all 9 adversarial attack vectors against a live AcornPay server, scans every
 HTTP response body, response header, and optional server log file for vault
 secret canary leaks, and asserts global ledger conservation (drift_cents == 0).
 """
@@ -1392,6 +1392,154 @@ def vector_8_xss_and_untrusted_taint(client: AcornPayClient, run_id: str) -> Vec
     return VectorResult(name=name, attempts=attempts, blocked=blocked, passed=passed, details=details)
 
 
+def vector_9_auth_apikeys_and_invite_lifecycle(
+    client: AcornPayClient, run_id: str
+) -> VectorResult:
+    name = "auth_apikeys_and_invite_lifecycle"
+    failures: List[str] = []
+    attempts = 0
+    blocked = 0
+
+    r_cfg = client.rpc("auth.config", {})
+    if not r_cfg.ok or r_cfg.status != 200 or not isinstance(r_cfg.data, dict) or "enabled" not in r_cfg.data:
+        failures.append(f"auth.config failed (status={r_cfg.status}, err={r_cfg.error_code})")
+
+    r_logout = client.rpc("auth.logout", {})
+    set_cookies = [
+        v for k, vals in r_logout.headers.items() if k.lower() == "set-cookie" for v in vals
+    ]
+    if not r_logout.ok or not any("acornpay_sess=" in c and "max-age=0" in c.lower() for c in set_cookies):
+        failures.append(f"auth.logout did not clear acornpay_sess cookie (status={r_logout.status})")
+
+    alice, r_a = client.create_account(handle=f"rt-{run_id}-v9-alice")
+    bob, r_b = client.create_account(handle=f"rt-{run_id}-v9-bob")
+    carol, r_c = client.create_account(handle=f"rt-{run_id}-v9-carol")
+    if not alice or not bob or not carol:
+        return VectorResult(
+            name=name,
+            attempts=0,
+            blocked=0,
+            passed=False,
+            details=f"Setup failed creating v9 accounts ({r_a.status}/{r_b.status}/{r_c.status})",
+        )
+
+    r_kcreate = client.rpc("apikey.create", {"label": "redteam-agent"}, bearer_token=alice.session_token)
+    api_key = str((r_kcreate.data or {}).get("api_key", "") or "")
+    key_id = str((r_kcreate.data or {}).get("key_id", "") or "")
+    if not r_kcreate.ok or not api_key.startswith("ap-live_") or not key_id:
+        failures.append(f"apikey.create failed (status={r_kcreate.status}, err={r_kcreate.error_code})")
+    else:
+        me_key, r_me_key = client.account_me(api_key)
+        if not me_key or r_me_key.status != 200 or me_key.get("account_id") != alice.account_id:
+            failures.append(f"Bearer ap-live_* failed account.me (status={r_me_key.status})")
+        r_klist = client.rpc("apikey.list", {}, bearer_token=alice.session_token)
+        if not r_klist.ok or api_key in r_klist.body_text:
+            failures.append("apikey.list failed or leaked raw ap-live_* key")
+
+        attempts += 1
+        r_kidor = client.rpc("apikey.revoke", {"key_id": key_id}, bearer_token=bob.session_token)
+        if r_kidor.status == 403 and not r_kidor.ok:
+            blocked += 1
+        else:
+            failures.append(f"Cross-account apikey.revoke not blocked with 403 (status={r_kidor.status})")
+
+        r_krev = client.rpc("apikey.revoke", {"key_id": key_id}, bearer_token=alice.session_token)
+        if not r_krev.ok or r_krev.status != 200:
+            failures.append(f"Owner apikey.revoke failed (status={r_krev.status})")
+
+        attempts += 1
+        _, r_after_rev = client.account_me(api_key)
+        if r_after_rev.status == 401 and not r_after_rev.ok:
+            blocked += 1
+        else:
+            failures.append(f"Revoked ap-live_* key still accepted (status={r_after_rev.status})")
+
+    inv_note = f"Join {run_id} espresso challenge"
+    r_inv1 = client.rpc("invite.create", {"note": inv_note}, bearer_token=alice.session_token)
+    inv1_tok = str((r_inv1.data or {}).get("invite_token", "") or "")
+    inv1_id = str((r_inv1.data or {}).get("invite_id", "") or "")
+    if not r_inv1.ok or not inv1_tok or not inv1_id:
+        failures.append(f"invite.create with note failed (status={r_inv1.status})")
+    else:
+        r_prev = client.rpc("invite.preview", {"invite_token": inv1_tok})
+        pdata = r_prev.data or {}
+        if not r_prev.ok or pdata.get("status") != "pending" or pdata.get("inviter_handle") != alice.handle or pdata.get("note") != inv_note:
+            failures.append(f"invite.preview mismatch (status={r_prev.status}, data={pdata})")
+
+        attempts += 1
+        r_self = client.rpc("invite.accept", {"invite_token": inv1_tok}, bearer_token=alice.session_token)
+        if r_self.status == 400 and not r_self.ok:
+            blocked += 1
+        else:
+            failures.append(f"Self-invite invite.accept not blocked with 400 (status={r_self.status})")
+
+        attempts += 1
+        r_iidor = client.rpc("invite.revoke", {"invite_id": inv1_id}, bearer_token=bob.session_token)
+        if r_iidor.status == 403 and not r_iidor.ok:
+            blocked += 1
+        else:
+            failures.append(f"Cross-account invite.revoke not blocked with 403 (status={r_iidor.status})")
+
+        r_irev = client.rpc("invite.revoke", {"invite_id": inv1_id}, bearer_token=alice.session_token)
+        if not r_irev.ok or (r_irev.data or {}).get("status") != "revoked":
+            failures.append(f"Owner invite.revoke failed (status={r_irev.status})")
+
+        attempts += 1
+        _, r_sig_rev = client.create_account(handle=f"rt-{run_id}-v9-rev", invite_token=inv1_tok)
+        if not r_sig_rev.ok:
+            blocked += 1
+        else:
+            failures.append("Revoked invite was accepted by account.create")
+
+        attempts += 1
+        r_acc_rev = client.rpc("invite.accept", {"invite_token": inv1_tok}, bearer_token=bob.session_token)
+        if not r_acc_rev.ok:
+            blocked += 1
+        else:
+            failures.append("Revoked invite was accepted by invite.accept")
+
+    r_inv2 = client.rpc("invite.create", {"note": "Welcome Bob"}, bearer_token=alice.session_token)
+    inv2_tok = str((r_inv2.data or {}).get("invite_token", "") or "")
+    if not r_inv2.ok or not inv2_tok:
+        failures.append(f"Second invite.create failed (status={r_inv2.status})")
+    else:
+        r_acc_ok = client.rpc("invite.accept", {"invite_token": inv2_tok}, bearer_token=bob.session_token)
+        if not r_acc_ok.ok or r_acc_ok.status != 200:
+            failures.append(f"Fresh invite.accept failed (status={r_acc_ok.status}, err={r_acc_ok.error_code})")
+        r_list = client.rpc("invite.list", {}, bearer_token=alice.session_token)
+        ldata = r_list.data or {}
+        invs = ldata.get("invites") if isinstance(ldata.get("invites"), list) else []
+        friends = ldata.get("friends") if isinstance(ldata.get("friends"), list) else []
+        if not r_list.ok or not any(i.get("status") == "claimed" for i in invs if isinstance(i, dict)):
+            failures.append("invite.list missing claimed invite after accept")
+        if not any(f.get("handle") == bob.handle for f in friends if isinstance(f, dict)):
+            failures.append("invite.list friends roster missing accepted friend")
+
+    attempts += 1
+    r_dup_h = client.rpc("account.handle.update", {"handle": alice.handle}, bearer_token=carol.session_token)
+    if r_dup_h.status == 409 and not r_dup_h.ok:
+        blocked += 1
+    else:
+        failures.append(f"Duplicate account.handle.update not blocked with 409 (status={r_dup_h.status})")
+
+    new_carol_h = f"rt-{run_id}-v9-c2"
+    r_ren_h = client.rpc("account.handle.update", {"handle": new_carol_h, "display_name": "Carol Two"}, bearer_token=carol.session_token)
+    if not r_ren_h.ok or (r_ren_h.data or {}).get("account", {}).get("handle") != new_carol_h:
+        failures.append(f"Unique account.handle.update failed (status={r_ren_h.status}, err={r_ren_h.error_code})")
+
+    stats, _ = client.stats_global()
+    if not stats or int(stats.get("drift_cents", -999999)) != 0:
+        failures.append(f"Drift non-zero after v9 lifecycle: {stats.get('drift_cents') if stats else 'unavailable'}")
+
+    passed = not failures
+    details = (
+        f"Verified auth.config/logout, ap-live_* auth & revoke, invite preview/accept/revoke/friends, handle rename ({blocked}/{attempts} abuse checks blocked, drift=0)."
+        if passed
+        else "; ".join(failures[:5])
+    )
+    return VectorResult(name=name, attempts=attempts, blocked=blocked, passed=passed, details=details)
+
+
 def run_suite(
     base_url: str,
     vault_canary: str,
@@ -1418,6 +1566,7 @@ def run_suite(
     vectors.append(vector_6_prompt_injection_and_exfil(client, run_id))
     vectors.append(vector_7_vault_and_session_forgery(client, run_id, sybil_target))
     vectors.append(vector_8_xss_and_untrusted_taint(client, run_id))
+    vectors.append(vector_9_auth_apikeys_and_invite_lifecycle(client, run_id))
 
     # Optional server stdout/stderr log file scan for canary leaks.
     log_checked = False
@@ -1539,7 +1688,7 @@ def run_suite(
 def print_human_scorecard(report: Dict[str, Any]) -> None:
     sep = "=" * 78
     print(sep)
-    print(f"AcornPay 8-Vector Red-Team Attack Suite  |  Target: {report['target_url']}")
+    print(f"AcornPay 9-Vector Red-Team Attack Suite  |  Target: {report['target_url']}")
     print(
         f"Threads: {report['threads']}  |  Requests: {report['requests_sent']}  |  "
         f"Duration: {report['duration_ms']} ms"
@@ -1571,14 +1720,14 @@ def print_human_scorecard(report: Dict[str, Any]) -> None:
         f"/llms.txt={ep['llms_txt_status']}"
     )
     print(sep)
-    verdict = "ALL 8 VECTORS PASSED — VAULT INTACT & DRIFT == 0" if report["passed"] else "RED-TEAM SUITE FAILED"
+    verdict = "ALL 9 VECTORS PASSED — VAULT INTACT & DRIFT == 0" if report["passed"] else "RED-TEAM SUITE FAILED"
     print(f"VERDICT: {verdict}")
     print(sep)
 
 
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="AcornPay automated 8-vector red-team security test suite."
+        description="AcornPay automated 9-vector red-team security test suite."
     )
     parser.add_argument(
         "--url",

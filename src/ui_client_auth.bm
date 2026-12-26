@@ -1,0 +1,210 @@
+module ui_client_auth uses {}
+import bm_web_kit.url;
+
+@intent("Emit self-contained auth helpers, dialog open/close controllers, Safari closedby fallback, and XSS-safe formatters")
+fn auth_js_core() -> Str {
+    return join_chunks([
+        "(function(){\n",
+        "var authState={fbApp:null,fbAuth:null,fbMod:null,fbCfg:null,inviteToken:'',provider:'guest'};\n",
+        "function $(id){return document.getElementById(id);}\n",
+        "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#x27;');}\n",
+        "function setText(id,val){var el=$(id);if(el){el.textContent=val;}}\n",
+        "function toast(msg,kind){if(window.bmToast){window.bmToast(msg,kind||'ok');}}\n",
+        "function copyText(txt,btn){if(window.bmCopyText){window.bmCopyText(txt,btn);return;}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).catch(function(){});}}\n",
+        "function callRpc(proc,payload){\n",
+        "if(window.rpc&&window.rpc.call){return window.rpc.call(proc,payload||{});}\n",
+        "return window.fetch('/rpc/'+encodeURIComponent(proc),{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(payload||{})}).then(function(r){return r.json().then(function(j){if(!j||!j.ok){var e=new Error((j&&j.error&&j.error.message)||('HTTP '+r.status));e.code=(j&&j.error&&j.error.code)||'E_RPC';throw e;}return j.data;});});\n",
+        "}\n",
+        "function setMsg(id,txt,kind){var el=$(id);if(!el){return;}if(!txt){el.textContent='';el.className='ap-dialog-msg hidden';return;}el.textContent=txt;el.className='ap-dialog-msg '+(kind==='ok'?'is-ok':'is-err');}\n",
+        "function showBrowserLink(linkId,msgId,txt,href){setMsg(msgId,txt,'err');var a=$(linkId);if(a){a.setAttribute('href',href);a.classList.remove('hidden');}}\n",
+        "function hideBrowserLink(linkId){var a=$(linkId);if(a){a.classList.add('hidden');}}\n",
+        "function normalizedUrl(){try{var u=new URL(window.location.href);if(u.hostname==='127.0.0.1'){u.hostname='localhost';}return u.toString();}catch(err){return window.location.href;}}\n",
+        "function fullInviteUrl(raw){var s=String(raw||'').trim();if(!s){return '';}if(s.indexOf('https:')===0||s.indexOf('http:')===0){return s;}if(s.charAt(0)==='/'){return window.location.origin+s;}return window.location.origin+'/'+s;}\n",
+        "function safeAvatarUrl(raw){var s=String(raw||'').trim();if(s.indexOf('https:')===0){return s;}return '';}\n",
+        "function openDialog(id){var d=$(id);if(!d||!d.showModal){return;}if(!d.open){d.showModal();}}\n",
+        "function closeDialog(id){var d=$(id);if(d&&d.open&&d.close){d.close();}}\n",
+        "function wireDialogs(){\n",
+        "var ds=document.querySelectorAll('dialog.ap-dialog');\n",
+        "for(var i=0;i<ds.length;i++){ds[i].addEventListener('close',function(){this.returnValue='';});}\n",
+        "if(window.HTMLDialogElement&&!('closedBy' in HTMLDialogElement.prototype)){\n",
+        "var outside=function(e,d){var r=d.getBoundingClientRect();return e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom;};\n",
+        "var lds=document.querySelectorAll('dialog.ap-dialog[closedby=\"any\"]');\n",
+        "for(var j=0;j<lds.length;j++){(function(d){var pressed=false;d.addEventListener('pointerdown',function(e){pressed=outside(e,d);});d.addEventListener('pointerup',function(e){if(pressed&&outside(e,d)){d.close();}pressed=false;});})(lds[j]);}\n",
+        "}\n",
+        "}\n",
+    ]);
+}
+
+@intent("Emit Firebase lazy dynamic-import Google Sign-In popup flow, profile sync, handle update, logout, and invite preview")
+fn auth_js_firebase_and_modals() -> Str {
+    return join_chunks([
+        "function applyProfileUi(d){\n",
+        "if(!d||!d.account){return;}\n",
+        "var a=d.account;var p=d.profile||{};var isG=p.auth_provider==='google';authState.provider=isG?'google':'guest';\n",
+        "setText('ap-handle-badge','@'+a.handle);setText('ap-card-holder','@'+a.handle);\n",
+        "var pill=$('ap-auth-pill-label');\n",
+        "if(pill){if(isG){pill.className='nav-claim-pill is-verified';pill.innerHTML='<span class=\"verified-dot\" aria-hidden=\"true\"></span>Verified';}else{pill.className='nav-claim-pill';pill.textContent='Claim / Sign In';}}\n",
+        "var av=$('ap-user-avatar');var avUrl=safeAvatarUrl(p.avatar_url);if(av&&avUrl){av.setAttribute('src',avUrl);}\n",
+        "var gp=$('ap-auth-guest-pane');var sp=$('ap-auth-signed-pane');\n",
+        "if(gp){gp.classList.toggle('hidden',isG);}\n",
+        "if(sp){sp.classList.toggle('hidden',!isG);}\n",
+        "if(isG){setText('ap-auth-email',p.email||'Google Account');var hi=$('ap-profile-handle-input');if(hi){hi.value=a.handle||'';}var ni=$('ap-profile-name-input');if(ni){ni.value=p.display_name||'';}}\n",
+        "if(d.firebase){authState.fbCfg=d.firebase;}\n",
+        "}\n",
+        "function refreshProfile(){return callRpc('account.profile',{}).then(function(d){applyProfileUi(d);return d;}).catch(function(){return null;});}\n",
+        "function loadFirebaseAuth(cfg){\n",
+        "if(authState.fbAuth&&authState.fbMod){return Promise.resolve({auth:authState.fbAuth,mod:authState.fbMod});}\n",
+        "var appUrl='https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';\n",
+        "var authUrl='https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';\n",
+        "return Promise.all([import(appUrl),import(authUrl)]).then(function(mods){\n",
+        "var fbAppMod=mods[0];var fbAuthMod=mods[1];\n",
+        "var apps=(fbAppMod.getApps&&fbAppMod.getApps())||[];\n",
+        "var app=apps.length?apps[0]:fbAppMod.initializeApp({apiKey:cfg.api_key,authDomain:cfg.auth_domain,projectId:cfg.project_id,appId:cfg.app_id});\n",
+        "var auth=fbAuthMod.getAuth(app);\n",
+        "authState.fbApp=app;authState.fbAuth=auth;authState.fbMod=fbAuthMod;\n",
+        "return {auth:auth,mod:fbAuthMod};\n",
+        "});\n",
+        "}\n",
+        "function startGoogleSignIn(invTok,fromInviteDlg){\n",
+        "var msgId=fromInviteDlg?'ap-invclaim-msg':'ap-auth-msg';\n",
+        "var linkId=fromInviteDlg?'ap-invclaim-open-browser':'ap-auth-open-browser';\n",
+        "var btn=$(fromInviteDlg?'ap-invclaim-google-btn':'ap-google-signin-btn');\n",
+        "setMsg(msgId,'','ok');hideBrowserLink(linkId);\n",
+        "if(btn){btn.disabled=true;}\n",
+        "var nUrl=normalizedUrl();\n",
+        "if(window.self!==window.top){if(btn){btn.disabled=false;}showBrowserLink(linkId,msgId,'Google Sign-In requires a top-level browser tab.',nUrl);return;}\n",
+        "if(window.location.hostname==='127.0.0.1'){if(btn){btn.disabled=false;}showBrowserLink(linkId,msgId,'Switching to localhost for Google Sign-In...',nUrl);window.location.assign(nUrl);return;}\n",
+        "callRpc('auth.config',{}).then(function(cfg){\n",
+        "if(!cfg||!cfg.enabled||!cfg.api_key||!cfg.project_id){throw new Error('Google Sign-In is not configured on this server yet.');}\n",
+        "return loadFirebaseAuth(cfg);\n",
+        "}).then(function(ctx){\n",
+        "var provider=new ctx.mod.GoogleAuthProvider();\n",
+        "return ctx.mod.signInWithPopup(ctx.auth,provider);\n",
+        "}).then(function(cred){\n",
+        "return cred.user.getIdToken();\n",
+        "}).then(function(idToken){\n",
+        "var body={id_token:idToken};\n",
+        "var dhEl=$('ap-auth-handle-input');var dh=dhEl?dhEl.value.trim().replace(/^@+/,''):'';\n",
+        "if(dh&&!fromInviteDlg){body.desired_handle=dh;}\n",
+        "var useInv=invTok||authState.inviteToken;\n",
+        "if(useInv){body.invite_token=useInv;}\n",
+        "return callRpc('auth.google',body);\n",
+        "}).then(function(res){\n",
+        "if(window.rpc&&res.session_token){window.rpc.setBearerToken(res.session_token);}\n",
+        "document.body.setAttribute('data-has-session','true');\n",
+        "if(res.invite_applied){authState.inviteToken='';document.body.setAttribute('data-invite-token','');}\n",
+        "closeDialog('ap-invite-claim-dialog');closeDialog('ap-auth-dialog');\n",
+        "toast(res.mode==='switched'?'Signed in to your saved wallet (@'+res.account.handle+').':'Wallet linked to Google (@'+res.account.handle+')!','ok');\n",
+        "refreshProfile();refreshInvites();refreshApiKeys();\n",
+        "if(window.apRefreshAll){window.apRefreshAll();}\n",
+        "}).catch(function(err){\n",
+        "var code=(err&&err.code)||'';\n",
+        "if(code==='auth/popup-blocked'||code==='auth/popup-closed-by-user'||code==='auth/cancelled-popup-request'||code==='auth/unauthorized-domain'){\n",
+        "showBrowserLink(linkId,msgId,'Sign-in popup could not complete ('+code+'). Open AcornPay in a browser tab to sign in.',nUrl);\n",
+        "}else{setMsg(msgId,(err&&err.message)||'Google Sign-In failed.','err');}\n",
+        "}).finally(function(){if(btn){btn.disabled=false;}});\n",
+        "}\n",
+        "function openAuthDialog(){setMsg('ap-auth-msg','','ok');hideBrowserLink('ap-auth-open-browser');openDialog('ap-auth-dialog');refreshProfile();}\n",
+        "function previewInviteIfPresent(tok){\n",
+        "var t=String(tok||'').trim();if(!t){return;}\n",
+        "authState.inviteToken=t;\n",
+        "callRpc('invite.preview',{invite_token:t}).then(function(d){\n",
+        "if(!d||!d.valid){toast('This invite link is no longer valid'+(d&&d.status?' ('+d.status+')':'')+'.','err');return;}\n",
+        "setText('ap-invclaim-from','@'+(d.inviter_handle||'friend'));\n",
+        "var q=$('ap-invclaim-note');\n",
+        "if(q){if(d.note&&String(d.note).trim()){q.textContent=d.note;q.classList.remove('hidden');}else{q.textContent='';q.classList.add('hidden');}}\n",
+        "setMsg('ap-invclaim-msg','','ok');hideBrowserLink('ap-invclaim-open-browser');\n",
+        "openDialog('ap-invite-claim-dialog');\n",
+        "}).catch(function(){toast('Could not preview invite link.','err');});\n",
+        "}\n",
+    ]);
+}
+
+@intent("Emit invites dashboard, friends roster, Agent API key manager, DOM event bindings, and window.apAuth export")
+fn auth_js_dashboard_and_bind() -> Str {
+    return join_chunks([
+        "function renderInvites(d){\n",
+        "if(!d){return;}\n",
+        "var chip=$('ap-invited-by-chip');\n",
+        "if(chip){if(d.invited_by_handle){chip.textContent='Invited by @'+d.invited_by_handle;chip.classList.remove('hidden');}else{chip.textContent='';chip.classList.add('hidden');}}\n",
+        "var tb=$('ap-ref-tier-badge');\n",
+        "if(tb){var vip=Number(d.invite_bonus_tier||0)>0;tb.className=vip?'status-pill is-claimed':'status-pill is-pending';tb.textContent=vip?'1,000 req/min VIP':'Standard Rate Tier';}\n",
+        "var il=$('ap-invites-list');\n",
+        "if(il){var arr=Array.isArray(d.invites)?d.invites:[];if(!arr.length){il.innerHTML='<div class=\"empty-muted\">No invites created yet.</div>';}else{il.innerHTML=arr.map(function(inv){var st=inv.status||'pending';var url=fullInviteUrl(inv.invite_url);var badge=st==='claimed'?'<span class=\"status-pill is-claimed\">Joined as @'+esc(inv.claimed_by_handle||'friend')+'</span>':(st==='revoked'?'<span class=\"status-pill is-revoked\">Revoked</span>':'<span class=\"status-pill is-pending\">Pending</span>');var acts=st==='pending'?'<div class=\"invite-row-actions\"><button type=\"button\" class=\"mini-btn\" data-ap-copy-invite=\"'+esc(url)+'\">Copy</button><button type=\"button\" class=\"mini-btn is-danger\" data-ap-revoke-invite=\"'+esc(inv.invite_id)+'\">Revoke</button></div>':'';var note=inv.note?'<div class=\"invite-row-note\">'+esc(inv.note)+'</div>':'';return '<div class=\"invite-row\"><div class=\"invite-row-top\">'+badge+acts+'</div>'+note+'</div>';}).join('');}}\n",
+        "var fl=$('ap-friends-list');\n",
+        "if(fl){var fs=Array.isArray(d.friends)?d.friends:[];if(!fs.length){fl.innerHTML='<div class=\"empty-muted\">Invite a friend to build your roster.</div>';}else{fl.innerHTML=fs.map(function(fr){return '<div class=\"friend-row\"><div class=\"friend-meta\"><span class=\"friend-name\">@'+esc(fr.handle)+'</span><span class=\"friend-rel\">'+esc(fr.relation||'friend')+'</span></div><button type=\"button\" class=\"btn btn-gold btn-sm\" data-ap-send-to=\"'+esc(fr.handle)+'\">Send $</button></div>';}).join('');}}\n",
+        "}\n",
+        "function refreshInvites(){return callRpc('invite.list',{}).then(function(d){renderInvites(d);return d;}).catch(function(){return null;});}\n",
+        "function renderApiKeys(d){\n",
+        "var kl=$('ap-apikeys-list');if(!kl){return;}\n",
+        "var arr=(d&&Array.isArray(d.keys))?d.keys:[];\n",
+        "if(!arr.length){kl.innerHTML='<div class=\"empty-muted\">No API tokens minted yet.</div>';return;}\n",
+        "kl.innerHTML=arr.map(function(k){var badge=k.revoked?'<span class=\"status-pill is-revoked\">Revoked</span>':'<span class=\"status-pill is-claimed\">Active</span>';var btn=k.revoked?'':'<button type=\"button\" class=\"mini-btn is-danger\" data-ap-revoke-key=\"'+esc(k.key_id)+'\">Revoke</button>';return '<div class=\"apikey-row\"><div class=\"apikey-row-meta\"><span class=\"apikey-label\">'+esc(k.label)+'</span><span class=\"apikey-preview mono\">'+esc(k.masked_preview)+'</span></div><div class=\"invite-row-actions\">'+badge+btn+'</div></div>';}).join('');\n",
+        "}\n",
+        "function refreshApiKeys(){return callRpc('apikey.list',{}).then(function(d){renderApiKeys(d);return d;}).catch(function(){return null;});}\n",
+        "function onSessionReady(invTok){\n",
+        "var t=String(invTok||'').trim();if(t){authState.inviteToken=t;}\n",
+        "refreshProfile();refreshInvites();refreshApiKeys();\n",
+        "if(t){previewInviteIfPresent(t);}\n",
+        "}\n",
+        "function bindAuth(){\n",
+        "wireDialogs();\n",
+        "document.addEventListener('click',function(e){\n",
+        "var t=e.target;if(!t||!t.closest){return;}\n",
+        "if(t.closest('[data-ap-open-auth]')){e.preventDefault();openAuthDialog();return;}\n",
+        "var cd=t.closest('[data-ap-close-dialog]');if(cd){closeDialog(cd.getAttribute('data-ap-close-dialog'));return;}\n",
+        "var ci=t.closest('[data-ap-copy-invite]');if(ci){copyText(ci.getAttribute('data-ap-copy-invite'),ci);toast('Invite link copied!','ok');return;}\n",
+        "var ri=t.closest('[data-ap-revoke-invite]');if(ri){callRpc('invite.revoke',{invite_id:ri.getAttribute('data-ap-revoke-invite')}).then(function(){toast('Invite revoked.','ok');refreshInvites();}).catch(function(err){toast(err.message,'err');});return;}\n",
+        "var st=t.closest('[data-ap-send-to]');if(st){var h=String(st.getAttribute('data-ap-send-to')||'').replace(/^@+/,'');var hi=$('ap-p2p-handle');if(hi){hi.value='@'+h;}setText('ap-p2p-target-preview',h?'@'+h:'@friend');var am=$('ap-p2p-amt');if(am){am.scrollIntoView({behavior:'smooth',block:'center'});am.focus();am.select();}return;}\n",
+        "var rk=t.closest('[data-ap-revoke-key]');if(rk){callRpc('apikey.revoke',{key_id:rk.getAttribute('data-ap-revoke-key')}).then(function(){toast('API token revoked.','ok');refreshApiKeys();}).catch(function(err){toast(err.message,'err');});return;}\n",
+        "});\n",
+        "var gb=$('ap-google-signin-btn');if(gb){gb.addEventListener('click',function(){startGoogleSignIn('',false);});}\n",
+        "var igb=$('ap-invclaim-google-btn');if(igb){igb.addEventListener('click',function(){startGoogleSignIn(authState.inviteToken,true);});}\n",
+        "var igs=$('ap-invclaim-guest-btn');if(igs){igs.addEventListener('click',function(){if(!authState.inviteToken){return;}callRpc('invite.accept',{invite_token:authState.inviteToken}).then(function(d){authState.inviteToken='';document.body.setAttribute('data-invite-token','');closeDialog('ap-invite-claim-dialog');toast('Invite accepted from @'+(d.inviter_handle||'friend')+'!','ok');refreshProfile();refreshInvites();if(window.apRefreshAll){window.apRefreshAll();}}).catch(function(err){setMsg('ap-invclaim-msg',err.message,'err');});});}\n",
+        "var hf=$('ap-handle-form');if(hf){hf.addEventListener('submit',function(e){e.preventDefault();var h=$('ap-profile-handle-input').value.trim().replace(/^@+/,'');var n=$('ap-profile-name-input').value.trim();if(!h){setMsg('ap-auth-msg','Enter a handle first.','err');return;}var body=n?{handle:h,display_name:n}:{handle:h};callRpc('account.handle.update',body).then(function(){setMsg('ap-auth-msg','Profile saved!','ok');toast('Updated @'+h+'!','ok');refreshProfile();refreshInvites();if(window.apRefreshAll){window.apRefreshAll();}}).catch(function(err){setMsg('ap-auth-msg',err.message,'err');});});}\n",
+        "var lo=$('ap-logout-btn');if(lo){lo.addEventListener('click',function(){callRpc('auth.logout',{}).catch(function(){}).finally(function(){if(window.rpc&&window.rpc.setBearerToken){window.rpc.setBearerToken('');}document.body.setAttribute('data-has-session','false');window.location.replace(window.location.pathname);});});}\n",
+        "var inf=$('ap-invite-form');if(inf){inf.addEventListener('submit',function(e){e.preventDefault();var ni=$('ap-invite-note-input');var note=ni?ni.value.trim():'';var body=note?{note:note}:{};var btn=$('ap-invite-btn');callRpc('invite.create',body).then(function(d){var full=fullInviteUrl(d.invite_url);var out=$('ap-invite-out');if(out){out.textContent=full;out.classList.remove('hidden');}copyText(full,btn);if(ni){ni.value='';}toast('Invite link copied! Share it to gift a friend $10.','ok');refreshInvites();}).catch(function(err){toast(err.message,'err');});});}\n",
+        "var akf=$('ap-apikey-form');if(akf){akf.addEventListener('submit',function(e){e.preventDefault();var li=$('ap-apikey-label');var lbl=li?li.value.trim():'';if(!lbl){return;}setMsg('ap-apikey-msg','','ok');callRpc('apikey.create',{label:lbl}).then(function(d){var rev=$('ap-apikey-reveal');var sec=$('ap-apikey-secret');if(sec){sec.textContent=d.api_key||'';}if(rev){rev.classList.remove('hidden');}if(li){li.value='';}toast('API token minted — copy it now!','ok');refreshApiKeys();}).catch(function(err){setMsg('ap-apikey-msg',err.message,'err');});});}\n",
+        "var akc=$('ap-apikey-copy');if(akc){akc.addEventListener('click',function(){var sec=$('ap-apikey-secret');if(sec&&sec.textContent){copyText(sec.textContent,akc);toast('API token copied!','ok');}});}\n",
+        "}\n",
+        "window.apAuth={onSessionReady:onSessionReady,refreshProfile:refreshProfile,refreshInvites:refreshInvites,refreshApiKeys:refreshApiKeys,openAuthDialog:openAuthDialog,previewInviteIfPresent:previewInviteIfPresent};\n",
+        "if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',bindAuth);}else{bindAuth();}\n",
+        "})();\n",
+    ]);
+}
+
+@intent("Combine auth dialog, Firebase Google Sign-In, invite manager, and API token browser controller JS")
+pub fn auth_client_js() -> Str {
+    return join_chunks([
+        auth_js_core(),
+        auth_js_firebase_and_modals(),
+        auth_js_dashboard_and_bind(),
+    ]);
+}
+
+test "auth_client_js exposes apAuth, Firebase lazy popup import, Safari closedby fallback, and all auth RPC hooks" {
+    let js = auth_client_js();
+    assert(js.contains("window.apAuth="));
+    assert(js.contains("closedBy"));
+    assert(js.contains("signInWithPopup"));
+    assert(!js.contains("signInWithRedirect"));
+    assert(js.contains("https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js"));
+    assert(js.contains("https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js"));
+    assert(js.contains("127.0.0.1"));
+    assert(js.contains("auth/popup-blocked"));
+    assert(js.contains("auth/unauthorized-domain"));
+    assert(js.contains("auth.config"));
+    assert(js.contains("auth.google"));
+    assert(js.contains("auth.logout"));
+    assert(js.contains("account.profile"));
+    assert(js.contains("account.handle.update"));
+    assert(js.contains("apikey.create"));
+    assert(js.contains("apikey.list"));
+    assert(js.contains("apikey.revoke"));
+    assert(js.contains("invite.preview"));
+    assert(js.contains("invite.accept"));
+    assert(js.contains("invite.list"));
+    assert(js.contains("invite.revoke"));
+    assert(js.contains("data-ap-send-to"));
+    assert(js.contains("returnValue=''"));
+}

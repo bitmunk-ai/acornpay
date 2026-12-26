@@ -3,17 +3,25 @@ import bm_odm.odm;
 import bm_base64.codec;
 import ledger_core;
 import models;
+import auth_models;
 import store_read;
 import store_dispute;
 
 @intent("Decoded single-use invite token components")
-struct DecodedInvite {
-    invite_id: DocId,
-    sig: Str,
+pub struct DecodedInvite {
+    pub invite_id: DocId,
+    pub sig: Str,
+}
+
+@intent("Staged writes and inviter attribution returned by invite claim validation")
+struct InviteClaimStage {
+    writes: List<OdmWrite>,
+    inviter_account_id: Str,
+    inviter_handle: Str,
 }
 
 @intent("Decode and structurally validate a base64url single-use invite token")
-fn decode_invite_token(raw_token: Str) -> Result<DecodedInvite, Str> {
+pub fn decode_invite_token(raw_token: Str) -> Result<DecodedInvite, Str> {
     let bs = base64_decode_checked(raw_token.trim())?;
     let decoded = bs.to_str();
     let dot = decoded.find_byte(46, 0).unwrap_or(-1);
@@ -36,17 +44,34 @@ fn stage_invite_claim(
     tx: OdmTx,
     tok: Str,
     new_account_id: DocId,
+    new_handle: Str,
     signing_key: Secret<Str>,
     now_ms: TimestampMs,
     writes_in: List<OdmWrite>,
-) -> Result<List<OdmWrite>, Str> {
+) -> Result<InviteClaimStage, Str> {
     let parsed = decode_invite_token(tok)?;
     let inv_doc = match odm_tx_get<InviteDoc>(tx, invites_col(), parsed.invite_id)? {
         .Some(d) => d.data,
         .None => { return .Err("E_INVITE_INVALID: invite token not found"); },
     };
+    let meta_opt = odm_tx_get<InviteMetaDoc>(tx, invite_meta_col(), parsed.invite_id)?;
     if inv_doc.claimed {
         return .Err("E_INVITE_ALREADY_USED: invite token was already claimed");
+    }
+    var prev_note = "";
+    var prev_created = inv_doc.created_at_ms;
+    match meta_opt {
+        .Some(md) => {
+            if md.data.status == "revoked" {
+                return .Err("E_INVITE_ALREADY_USED: invite token was revoked");
+            }
+            if md.data.status == "claimed" {
+                return .Err("E_INVITE_ALREADY_USED: invite token was already claimed");
+            }
+            prev_note = md.data.note;
+            prev_created = md.data.created_at_ms;
+        },
+        .None => {},
     }
     let expected_sig = sign_invite_payload(signing_key, inv_doc.invite_id + "|" + inv_doc.inviter_account_id);
     if inv_doc.token != tok || expected_sig != parsed.sig {
@@ -57,33 +82,28 @@ fn stage_invite_claim(
         .None => { return .Err("E_INVITE_INVALID: inviter account missing"); },
     };
     let next_inv = InviteDoc {
-        invite_id: inv_doc.invite_id,
-        inviter_account_id: inv_doc.inviter_account_id,
-        inviter_handle: inv_doc.inviter_handle,
-        token: inv_doc.token,
-        claimed: true,
-        claimed_by_account_id: new_account_id,
-        created_at_ms: inv_doc.created_at_ms,
-        claimed_at_ms: now_ms,
+        invite_id: inv_doc.invite_id, inviter_account_id: inv_doc.inviter_account_id,
+        inviter_handle: inv_doc.inviter_handle, token: inv_doc.token, claimed: true,
+        claimed_by_account_id: new_account_id, created_at_ms: inv_doc.created_at_ms, claimed_at_ms: now_ms,
     };
     let next_inviter = AccountDoc {
-        account_id: inviter.account_id,
-        handle: inviter.handle,
-        checking_cents: inviter.checking_cents,
-        savings_cents: inviter.savings_cents,
-        merchant_paid_cents: inviter.merchant_paid_cents,
-        net_p2p_received_cents: inviter.net_p2p_received_cents,
-        checking_usd: inviter.checking_usd,
-        savings_usd: inviter.savings_usd,
-        invite_bonus_tier: inviter.invite_bonus_tier + 1,
-        invited_by: inviter.invited_by,
-        created_at_ms: inviter.created_at_ms,
-        updated_at_ms: now_ms,
+        account_id: inviter.account_id, handle: inviter.handle, checking_cents: inviter.checking_cents,
+        savings_cents: inviter.savings_cents, merchant_paid_cents: inviter.merchant_paid_cents,
+        net_p2p_received_cents: inviter.net_p2p_received_cents, checking_usd: inviter.checking_usd,
+        savings_usd: inviter.savings_usd, invite_bonus_tier: inviter.invite_bonus_tier + 1,
+        invited_by: inviter.invited_by, created_at_ms: inviter.created_at_ms, updated_at_ms: now_ms,
+    };
+    let next_meta = InviteMetaDoc {
+        invite_id: inv_doc.invite_id, inviter_account_id: inv_doc.inviter_account_id,
+        inviter_handle: inviter.handle, note: prev_note, status: "claimed",
+        claimed_by_account_id: new_account_id, claimed_by_handle: new_handle,
+        created_at_ms: prev_created, updated_at_ms: now_ms,
     };
     var writes = writes_in;
     writes.push(odm_write_put<InviteDoc>(invites_col(), inv_doc.invite_id, next_inv));
+    writes.push(odm_write_put<InviteMetaDoc>(invite_meta_col(), inv_doc.invite_id, next_meta));
     writes.push(odm_write_put<AccountDoc>(accounts_col(), inviter.account_id, next_inviter));
-    return .Ok(writes);
+    return .Ok(InviteClaimStage { writes: writes, inviter_account_id: inviter.account_id, inviter_handle: inviter.handle });
 }
 
 @intent("Create a new AcornPay account minting $10.00 Checking, updating global stats, and optionally claiming an invite")
@@ -110,9 +130,14 @@ pub fn create_account(
         let st = tx_load_stats(tx, now_ms)?;
         var writes = List.new<OdmWrite>();
         var inviter_tag = "";
+        var inv_id_str = "";
+        var inv_handle_str = "";
         if clean_inv != "" {
-            writes = stage_invite_claim(tx, clean_inv, acc_id, signing_key, now_ms, writes)?;
-            inviter_tag = "invited";
+            let staged = stage_invite_claim(tx, clean_inv, acc_id, handle, signing_key, now_ms, writes)?;
+            writes = staged.writes;
+            inv_id_str = staged.inviter_account_id;
+            inv_handle_str = staged.inviter_handle;
+            inviter_tag = "@" + inv_handle_str;
         }
         let acc = AccountDoc {
             account_id: acc_id,
@@ -138,6 +163,7 @@ pub fn create_account(
         );
         let mint_tx = make_ledger_tx(acc_id, "signup_mint", "credit", "acornpay-treasury", start_checking_cents(), start_checking_cents(), 0, "Welcome mint ($10.00)", now_ms);
         writes.push(odm_write_create<AccountDoc>(accounts_col(), acc_id, acc));
+        writes.push(odm_write_create<AuthProfileDoc>(auth_profiles_col(), acc_id, guest_auth_profile(acc_id, inv_id_str, inv_handle_str, now_ms)));
         writes.push(odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st));
         writes.push(odm_write_create<LedgerTxDoc>(ledger_col(), mint_tx.tx_id, mint_tx));
         match odm_tx_commit(tx, writes) {
@@ -310,7 +336,33 @@ test "store conserves total money across accounts, invites, transfers, purchases
     });
     let bob = create_account(db, .Some("bob"), .Some(inv.token), sk, 1020).unwrap_or(fallback_acc);
     assert_eq(bob.handle, "bob");
+    assert_eq(bob.invited_by, "@alice");
     assert_eq(bob.checking_cents, 1000);
+    let none_prof: Option<OdmDoc<AuthProfileDoc>> = .None;
+    let bob_prof = odm_get<AuthProfileDoc>(db, auth_profiles_col(), bob.account_id).unwrap_or(none_prof);
+    match bob_prof {
+        .Some(pd) => {
+            assert_eq(pd.data.invited_by_account_id, alice.account_id);
+            assert_eq(pd.data.invited_by_handle, "alice");
+        },
+        .None => { assert(false); },
+    }
+    let none_meta: Option<OdmDoc<InviteMetaDoc>> = .None;
+    let claimed_meta = odm_get<InviteMetaDoc>(db, invite_meta_col(), inv.invite_id).unwrap_or(none_meta);
+    match claimed_meta {
+        .Some(md) => {
+            assert_eq(md.data.status, "claimed");
+            assert_eq(md.data.claimed_by_handle, "bob");
+        },
+        .None => { assert(false); },
+    }
+    let inv_rev = create_invite(db, alice.account_id, sk, 1025).unwrap_or(inv);
+    let _rm = odm_put<InviteMetaDoc>(db, invite_meta_col(), inv_rev.invite_id, InviteMetaDoc {
+        invite_id: inv_rev.invite_id, inviter_account_id: alice.account_id, inviter_handle: "alice",
+        note: "revoked", status: "revoked", claimed_by_account_id: "", claimed_by_handle: "",
+        created_at_ms: 1025, updated_at_ms: 1026,
+    });
+    assert(create_account(db, .Some("eve"), .Some(inv_rev.token), sk, 1027).is_err());
     assert(create_account(db, .Some("charlie"), .Some(inv.token), sk, 1030).is_err());
     let none_acc: Option<AccountDoc> = .None;
     let alice_after_inv = get_account(db, alice.account_id).unwrap_or(none_acc).unwrap_or(fallback_acc);

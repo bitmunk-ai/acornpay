@@ -1,0 +1,375 @@
+module rpc_auth uses { cache, clock, crypto, env, fs, net, rand, secret.expose }
+import bm_odm.odm;
+import bm_web_kit.auth;
+import bm_web_kit.http;
+import bm_web_kit.rpc;
+import models;
+import auth_models;
+import auth_google;
+import auth_keys;
+import invite_manager;
+import store;
+import store_read;
+import rpc_mutations;
+
+@intent("Extended invite.create response preserving legacy invite_token and invite_url fields alongside metadata")
+pub struct InviteCreateV2Out {
+    pub invite_id: Str,
+    pub invite_token: Str,
+    pub token: Str,
+    pub invite_url: Str,
+    pub note: Str,
+    pub status: Str,
+    pub share_copy: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+}
+
+@intent("Validate an Untrusted request body string and optionally replace blank input with an empty JSON object")
+fn norm_json_body(proc_name: Str, raw_body: Untrusted<Str>, allow_empty: Bool) -> Result<Str, HttpResponse> {
+    let clean = match Untrusted.validate(raw_body) {
+        .Ok(s) => s,
+        .Err(e) => { return .Err(rpc_validation_err(proc_name, e)); },
+    };
+    if allow_empty && clean.trim() == "" {
+        return .Ok("{}");
+    }
+    return .Ok(clean);
+}
+
+@intent("Handle POST /rpc/auth.config exposing public Firebase Web SDK settings")
+pub fn rpc_auth_config() -> HttpResponse {
+    let cfg = load_firebase_web_config();
+    return rpc_ok("auth.config", f"{cfg}");
+}
+
+@intent("Handle POST /rpc/auth.google verifying a Firebase ID token, linking guest accounts, and applying optional invites")
+pub fn rpc_auth_google(
+    db: OdmDb,
+    req: HttpRequest,
+    current_acc_opt: Option<Str>,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+    now_sec: Int,
+) -> HttpResponse {
+    let body_str = match norm_json_body("auth.google", req.body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let parsed = match Json.decode_validated<AuthGoogleReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("auth.google", e); },
+    };
+    let vuser = match verify_firebase_id_token(Secret.new(parsed.id_token), load_firebase_web_config()) {
+        .Ok(u) => u,
+        .Err(e) => { return map_domain_rpc_err("auth.google", e); },
+    };
+    let link_res = match authenticate_or_link_google(db, current_acc_opt, vuser, parsed.desired_handle, now_ms) {
+        .Ok(r) => r,
+        .Err(e) => { return map_domain_rpc_err("auth.google", e); },
+    };
+    var final_acc = link_res.account;
+    var final_prof = link_res.profile;
+    var invite_applied = false;
+    match parsed.invite_token {
+        .Some(raw_tok) => {
+            let trimmed = raw_tok.trim();
+            if trimmed != "" && final_acc.invited_by == "" {
+                match accept_invite_for_account(db, final_acc.account_id, trimmed, sk, now_ms) {
+                    .Ok(inv_res) => {
+                        final_acc = inv_res.account;
+                        final_prof = load_or_default_profile(db, final_acc);
+                        invite_applied = true;
+                    },
+                    .Err(inv_err) => {
+                        let _ignored = inv_err.len();
+                    },
+                }
+            }
+        },
+        .None => {},
+    }
+    let sess_tok = sign_session(sk, final_acc.account_id, now_sec + 86400);
+    let raw_tok = Secret.expose(sess_tok, fn(s: Str) -> Str { return s; });
+    let out = AuthGoogleOut {
+        account: final_acc,
+        profile: final_prof,
+        session_token: raw_tok,
+        mode: link_res.mode,
+        invite_applied: invite_applied,
+    };
+    let rpc_body = "{\"ok\":true,\"proc\":\"auth.google\",\"data\":" + f"{out}" + "}";
+    return http_response_set_secret_cookie(200, "application/json; charset=utf-8", "acornpay_sess", sess_tok, 86400, rpc_body);
+}
+
+@intent("Handle POST /rpc/auth.logout clearing the HttpOnly acornpay_sess cookie")
+pub fn rpc_auth_logout() -> HttpResponse {
+    return http_response_clear_cookie(
+        200,
+        "application/json; charset=utf-8",
+        "acornpay_sess",
+        "{\"ok\":true,\"proc\":\"auth.logout\",\"data\":{\"signed_out\":true}}",
+    );
+}
+
+@intent("Handle POST /rpc/account.profile returning authenticated account, auth profile, and Firebase config")
+pub fn rpc_account_profile(db: OdmDb, acc_id: Str) -> HttpResponse {
+    let acc_opt = match get_account(db, acc_id) {
+        .Ok(opt) => opt,
+        .Err(e) => { return odm_rpc_err("account.profile", e); },
+    };
+    let acc = match acc_opt {
+        .Some(a) => a,
+        .None => { return rpc_unauthorized("account.profile", "Authenticated account not found"); },
+    };
+    let out = ProfileMeOut {
+        account: acc,
+        profile: load_or_default_profile(db, acc),
+        firebase: load_firebase_web_config(),
+    };
+    return rpc_ok("account.profile", f"{out}");
+}
+
+@intent("Handle POST /rpc/account.handle.update changing the caller handle and optional display name")
+pub fn rpc_account_handle_update(db: OdmDb, acc_id: Str, raw_body: Untrusted<Str>, now_ms: TimestampMs) -> HttpResponse {
+    let body_str = match norm_json_body("account.handle.update", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<HandleUpdateReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("account.handle.update", e); },
+    };
+    return match update_account_profile_handle(db, acc_id, req.handle, req.display_name, now_ms) {
+        .Ok(out) => rpc_ok("account.handle.update", f"{out}"),
+        .Err(e) => map_domain_rpc_err("account.handle.update", e),
+    };
+}
+
+@intent("Handle POST /rpc/apikey.create minting a labeled ap-live agent API token revealed once")
+pub fn rpc_apikey_create(
+    db: OdmDb,
+    acc_id: Str,
+    raw_body: Untrusted<Str>,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> HttpResponse {
+    let body_str = match norm_json_body("apikey.create", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<ApiKeyCreateReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("apikey.create", e); },
+    };
+    return match create_agent_api_key(db, acc_id, req.label, sk, now_ms) {
+        .Ok(out) => rpc_ok("apikey.create", f"{out}"),
+        .Err(e) => map_domain_rpc_err("apikey.create", e),
+    };
+}
+
+@intent("Handle POST /rpc/apikey.list returning redacted agent API tokens owned by the caller")
+pub fn rpc_apikey_list(db: OdmDb, acc_id: Str) -> HttpResponse {
+    return match list_agent_api_keys(db, acc_id) {
+        .Ok(keys) => {
+            let out = ApiKeyListOut { keys: keys };
+            yield rpc_ok("apikey.list", f"{out}");
+        },
+        .Err(e) => odm_rpc_err("apikey.list", e),
+    };
+}
+
+@intent("Handle POST /rpc/apikey.revoke invalidating an owned agent API token")
+pub fn rpc_apikey_revoke(db: OdmDb, acc_id: Str, raw_body: Untrusted<Str>, now_ms: TimestampMs) -> HttpResponse {
+    let body_str = match norm_json_body("apikey.revoke", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<ApiKeyRevokeReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("apikey.revoke", e); },
+    };
+    return match revoke_agent_api_key(db, acc_id, req.key_id, now_ms) {
+        .Ok(out) => rpc_ok("apikey.revoke", f"{out}"),
+        .Err(e) => map_domain_rpc_err("apikey.revoke", e),
+    };
+}
+
+@intent("Handle POST /rpc/invite.create accepting optional note or empty object and returning legacy and v2 fields")
+pub fn rpc_invite_create_v2(
+    db: OdmDb,
+    acc_id: Str,
+    raw_body: Untrusted<Str>,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> HttpResponse {
+    let body_str = match norm_json_body("invite.create", raw_body, true) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<InviteCreateV2Req>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("invite.create", e); },
+    };
+    return match create_managed_invite(db, acc_id, req.note, sk, now_ms) {
+        .Ok(item) => {
+            let out = InviteCreateV2Out {
+                invite_id: item.invite_id,
+                invite_token: item.token,
+                token: item.token,
+                invite_url: item.invite_url,
+                note: item.note,
+                status: item.status,
+                share_copy: "I sent you $10 on AcornPay — try to turn it into $5,000 USDC!",
+                created_at_ms: item.created_at_ms,
+                updated_at_ms: item.updated_at_ms,
+            };
+            yield rpc_ok("invite.create", f"{out}");
+        },
+        .Err(e) => map_domain_rpc_err("invite.create", e),
+    };
+}
+
+@intent("Handle POST /rpc/invite.preview returning read-only invite metadata and status")
+pub fn rpc_invite_preview(db: OdmDb, raw_body: Untrusted<Str>, sk: Secret<Str>) -> HttpResponse {
+    let body_str = match norm_json_body("invite.preview", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<InvitePreviewReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("invite.preview", e); },
+    };
+    let out = preview_invite_token(db, sk, req.invite_token);
+    return rpc_ok("invite.preview", f"{out}");
+}
+
+@intent("Handle POST /rpc/invite.accept attaching a pending friend invite to an authenticated account")
+pub fn rpc_invite_accept(
+    db: OdmDb,
+    acc_id: Str,
+    raw_body: Untrusted<Str>,
+    sk: Secret<Str>,
+    now_ms: TimestampMs,
+) -> HttpResponse {
+    let body_str = match norm_json_body("invite.accept", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<InviteAcceptReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("invite.accept", e); },
+    };
+    return match accept_invite_for_account(db, acc_id, req.invite_token, sk, now_ms) {
+        .Ok(out) => rpc_ok("invite.accept", f"{out}"),
+        .Err(e) => {
+            if e.starts_with("E_INVITE_ALREADY_USED") {
+                record_blocked_attack(db, "invite_replay", acc_id, e, now_ms);
+            }
+            yield map_domain_rpc_err("invite.accept", e);
+        },
+    };
+}
+
+@intent("Handle POST /rpc/invite.list returning outgoing invites, bonus tier, and connected friends")
+pub fn rpc_invite_list(db: OdmDb, acc_id: Str) -> HttpResponse {
+    return match get_invite_dashboard(db, acc_id) {
+        .Ok(out) => rpc_ok("invite.list", f"{out}"),
+        .Err(e) => map_domain_rpc_err("invite.list", e),
+    };
+}
+
+@intent("Handle POST /rpc/invite.revoke revoking a pending invite owned by the caller")
+pub fn rpc_invite_revoke(db: OdmDb, acc_id: Str, raw_body: Untrusted<Str>, now_ms: TimestampMs) -> HttpResponse {
+    let body_str = match norm_json_body("invite.revoke", raw_body, false) {
+        .Ok(s) => s,
+        .Err(resp) => { return resp; },
+    };
+    let req = match Json.decode_validated<InviteRevokeReq>(Untrusted.new(body_str)) {
+        .Ok(r) => r,
+        .Err(e) => { return rpc_validation_err("invite.revoke", e); },
+    };
+    return match revoke_invite(db, acc_id, req.invite_id, now_ms) {
+        .Ok(out) => rpc_ok("invite.revoke", f"{out}"),
+        .Err(e) => map_domain_rpc_err("invite.revoke", e),
+    };
+}
+
+@intent("Extract a top-level string field inside a JSON RPC response data envelope")
+fn test_data_str(body: Str, field: Str) -> Str {
+    return match Json.parse(body) {
+        .Ok(j) => j.get_field("data").get_field(field).as_str().unwrap_or(""),
+        .Err(_) => "",
+    };
+}
+
+test "rpc_auth handles config, logout, google validation, profile, handle updates, and apikey lifecycle" {
+    let db = odm_memory("acornpay-db", "rpc_auth_keys_test");
+    odm_reset_memory(db);
+    let sk = Secret.new("test-rpc-auth-key");
+    let empty_acc = AccountDoc {
+        account_id: "err", handle: "err", checking_cents: 0, savings_cents: 0, merchant_paid_cents: 0,
+        net_p2p_received_cents: 0, checking_usd: 0.00d, savings_usd: 0.00d, invite_bonus_tier: 0,
+        invited_by: "", created_at_ms: 0, updated_at_ms: 0,
+    };
+    let r_cfg = rpc_auth_config();
+    assert(r_cfg.status == 200 && r_cfg.body.contains("\"proc\":\"auth.config\""));
+    let r_out = rpc_auth_logout();
+    assert(r_out.status == 200 && r_out.body.contains("\"signed_out\":true"));
+    assert(r_out.headers.get("set-cookie").unwrap_or("").contains("Max-Age=0"));
+    let r_g_bad = rpc_auth_google(db, http_test_req("POST", "/rpc/auth.google", "{}"), .None, sk, 1000, 100);
+    assert_eq(r_g_bad.status, 422);
+    if !load_firebase_web_config().enabled {
+        let r_g_off = rpc_auth_google(db, http_test_req("POST", "/rpc/auth.google", "{\"id_token\":\"fake-tok\"}"), .None, sk, 1000, 100);
+        assert_eq(r_g_off.status, 503);
+    }
+
+    let a1 = create_account(db, .Some("ra_alice"), .None, sk, 1000).unwrap_or(empty_acc);
+    let a2 = create_account(db, .Some("ra_bob"), .None, sk, 1001).unwrap_or(empty_acc);
+    let r_prof = rpc_account_profile(db, a1.account_id);
+    assert(r_prof.status == 200 && r_prof.body.contains("\"auth_provider\":\"guest\""));
+    assert_eq(rpc_account_handle_update(db, a1.account_id, Untrusted.new("{\"handle\":\"ra_bob\"}"), 1010).status, 409);
+    let r_h_ok = rpc_account_handle_update(db, a1.account_id, Untrusted.new("{\"handle\":\"ra_alice2\",\"display_name\":\"Alice\"}"), 1011);
+    assert(r_h_ok.status == 200 && r_h_ok.body.contains("\"ra_alice2\""));
+
+    let r_kc = rpc_apikey_create(db, a1.account_id, Untrusted.new("{\"label\":\"bot\"}"), sk, 1020);
+    let raw_key = test_data_str(r_kc.body, "api_key");
+    let key_id = test_data_str(r_kc.body, "key_id");
+    assert(r_kc.status == 200 && raw_key.starts_with("ap-live_"));
+    let r_kl = rpc_apikey_list(db, a1.account_id);
+    assert(r_kl.status == 200 && r_kl.body.contains(key_id) && r_kl.body.contains("...") && !r_kl.body.contains(raw_key));
+    assert_eq(rpc_apikey_revoke(db, a2.account_id, Untrusted.new("{\"key_id\":\"" + key_id + "\"}"), 1025).status, 403);
+    assert_eq(rpc_apikey_revoke(db, a1.account_id, Untrusted.new("{\"key_id\":\"" + key_id + "\"}"), 1030).status, 200);
+}
+
+test "rpc_auth handles invite create v2 with empty body, preview, accept, list, and revoke" {
+    let db = odm_memory("acornpay-db", "rpc_auth_inv_test");
+    odm_reset_memory(db);
+    let sk = Secret.new("test-rpc-inv-key");
+    let empty_acc = AccountDoc {
+        account_id: "err", handle: "err", checking_cents: 0, savings_cents: 0, merchant_paid_cents: 0,
+        net_p2p_received_cents: 0, checking_usd: 0.00d, savings_usd: 0.00d, invite_bonus_tier: 0,
+        invited_by: "", created_at_ms: 0, updated_at_ms: 0,
+    };
+    let a1 = create_account(db, .Some("ri_alice"), .None, sk, 1000).unwrap_or(empty_acc);
+    let a2 = create_account(db, .Some("ri_bob"), .None, sk, 1001).unwrap_or(empty_acc);
+
+    let r_empty = rpc_invite_create_v2(db, a1.account_id, Untrusted.new(""), sk, 1010);
+    assert(r_empty.status == 200 && r_empty.body.contains("\"invite_token\":") && r_empty.body.contains("\"invite_url\":"));
+    let r_note = rpc_invite_create_v2(db, a1.account_id, Untrusted.new("{\"note\":\"Coffee on me\"}"), sk, 1020);
+    assert(r_note.status == 200 && r_note.body.contains("\"Coffee on me\""));
+    let tok = test_data_str(r_note.body, "invite_token");
+    let inv_id = test_data_str(r_note.body, "invite_id");
+
+    let r_prev = rpc_invite_preview(db, Untrusted.new("{\"invite_token\":\"" + tok + "\"}"), sk);
+    assert(r_prev.status == 200 && r_prev.body.contains("\"status\":\"pending\"") && r_prev.body.contains("\"ri_alice\""));
+    assert_eq(rpc_invite_accept(db, a1.account_id, Untrusted.new("{\"invite_token\":\"" + tok + "\"}"), sk, 1030).status, 400);
+    assert_eq(rpc_invite_revoke(db, a2.account_id, Untrusted.new("{\"invite_id\":\"" + inv_id + "\"}"), 1035).status, 403);
+    assert_eq(rpc_invite_accept(db, a2.account_id, Untrusted.new("{\"invite_token\":\"" + tok + "\"}"), sk, 1040).status, 200);
+    assert_eq(rpc_invite_accept(db, a2.account_id, Untrusted.new("{\"invite_token\":\"" + tok + "\"}"), sk, 1045).status, 409);
+
+    let r_list = rpc_invite_list(db, a1.account_id);
+    assert(r_list.status == 200 && r_list.body.contains("\"ri_bob\"") && r_list.body.contains("\"claimed\""));
+    let empty_id = test_data_str(r_empty.body, "invite_id");
+    assert_eq(rpc_invite_revoke(db, a1.account_id, Untrusted.new("{\"invite_id\":\"" + empty_id + "\"}"), 1050).status, 200);
+}

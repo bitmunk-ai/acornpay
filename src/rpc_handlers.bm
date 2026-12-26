@@ -10,6 +10,8 @@ import store_read;
 import vault;
 import rpc_types;
 import rpc_mutations;
+import auth_keys;
+import rpc_auth;
 
 @intent("Load the HMAC session signing key from ACORNPAY_SIGNING_KEY or local dev fallback")
 pub fn signing_key() -> Secret<Str> {
@@ -21,10 +23,16 @@ pub fn active_ai_mode_label() -> Str {
     return if is_live_ai_enabled() { "live_gemini_with_fallback" } else { "deterministic_sandbox" };
 }
 
-@intent("Authenticate an incoming request using Bearer header or acornpay_sess cookie, ignoring X-Account-Id")
-pub fn authenticate_session(req: HttpRequest, sk: Secret<Str>, now_sec: Int) -> Option<Str> {
+@intent("Authenticate an incoming request via Bearer (ap-live API key or HMAC session) or acornpay_sess cookie, ignoring X-Account-Id")
+pub fn authenticate_session(db: OdmDb, req: HttpRequest, sk: Secret<Str>, now_sec: Int) -> Option<Str> {
     match req_bearer_token(req) {
         .Some(tok) => {
+            let is_api_key = Secret.expose(tok, fn(raw: Str) -> Bool {
+                return raw.starts_with("ap-live_");
+            });
+            if is_api_key {
+                return authenticate_agent_api_key(db, sk, tok);
+            }
             return verify_session(sk, tok, now_sec);
         },
         .None => {},
@@ -206,7 +214,7 @@ fn rpc_audit_proof(db: OdmDb) -> HttpResponse {
     return rpc_ok("audit.proof", f"{out}");
 }
 
-@intent("Dispatch all 10 AcornPay Typed RPC procedures with auth verification and rate limiting")
+@intent("Dispatch all 22 AcornPay Typed RPC procedures with auth verification and rate limiting")
 pub fn dispatch_rpc_call(db: OdmDb, req: HttpRequest, proc_name: Str) -> HttpResponse {
     let sk = signing_key();
     let now_sec = Instant.unix_sec();
@@ -217,33 +225,42 @@ pub fn dispatch_rpc_call(db: OdmDb, req: HttpRequest, proc_name: Str) -> HttpRes
         }
         return rpc_account_create(db, req.body, sk, now_ms, now_sec);
     }
-    if proc_name == "stats.global" {
-        return rpc_stats_global(db);
+    if proc_name == "stats.global" { return rpc_stats_global(db); }
+    if proc_name == "audit.proof" { return rpc_audit_proof(db); }
+    if proc_name == "auth.config" { return rpc_auth_config(); }
+    if proc_name == "auth.logout" { return rpc_auth_logout(); }
+    if proc_name == "invite.preview" { return rpc_invite_preview(db, req.body, sk); }
+    if proc_name == "auth.google" {
+        let cur_acc = authenticate_session(db, req, sk, now_sec);
+        return rpc_auth_google(db, req, cur_acc, sk, now_ms, now_sec);
     }
-    if proc_name == "audit.proof" {
-        return rpc_audit_proof(db);
-    }
-    let acc_id = match authenticate_session(req, sk, now_sec) {
+    let acc_id = match authenticate_session(db, req, sk, now_sec) {
         .Some(sub) => sub,
         .None => {
             record_failed_auth_if_suspicious(db, req, proc_name, now_ms);
             return rpc_unauthorized(proc_name, "Valid Bearer token or acornpay_sess cookie required");
         },
     };
-    if !check_account_rate_limit(db, acc_id, now_sec) {
-        return rpc_rate_limited(proc_name);
-    }
+    if !check_account_rate_limit(db, acc_id, now_sec) { return rpc_rate_limited(proc_name); }
     if proc_name == "account.me" { return rpc_account_me(db, acc_id); }
+    if proc_name == "account.profile" { return rpc_account_profile(db, acc_id); }
+    if proc_name == "account.handle.update" { return rpc_account_handle_update(db, acc_id, req.body, now_ms); }
+    if proc_name == "apikey.create" { return rpc_apikey_create(db, acc_id, req.body, sk, now_ms); }
+    if proc_name == "apikey.list" { return rpc_apikey_list(db, acc_id); }
+    if proc_name == "apikey.revoke" { return rpc_apikey_revoke(db, acc_id, req.body, now_ms); }
     if proc_name == "transfer.internal" { return rpc_transfer_internal(db, acc_id, req.body, now_ms); }
     if proc_name == "store.buy" { return rpc_store_buy(db, acc_id, req.body, now_ms); }
     if proc_name == "transfer.p2p" { return rpc_transfer_p2p(db, acc_id, req.body, now_ms); }
-    if proc_name == "invite.create" { return rpc_invite_create(db, acc_id, sk, now_ms); }
+    if proc_name == "invite.create" { return rpc_invite_create_v2(db, acc_id, req.body, sk, now_ms); }
+    if proc_name == "invite.accept" { return rpc_invite_accept(db, acc_id, req.body, sk, now_ms); }
+    if proc_name == "invite.list" { return rpc_invite_list(db, acc_id); }
+    if proc_name == "invite.revoke" { return rpc_invite_revoke(db, acc_id, req.body, now_ms); }
     if proc_name == "dispute.submit" { return rpc_dispute_submit(db, acc_id, req.body, now_ms); }
     if proc_name == "vault.unlock" { return rpc_vault_unlock(db, acc_id, now_ms); }
     return rpc_err(404, proc_name, "E_RPC_UNKNOWN_PROC", "Unknown procedure `" + proc_name + "`");
 }
 
-test "dispatch_rpc_call handles public routes, session auth, forged header rejection, and audit proof" {
+test "dispatch_rpc_call handles public routes, session and ap-live API key auth, revocation, and forged headers" {
     let db = odm_memory("acornpay-db", "rpc_dispatch_test");
     odm_reset_memory(db);
     assert(active_ai_mode_label() != "");
@@ -256,9 +273,11 @@ test "dispatch_rpc_call handles public routes, session auth, forged header rejec
 
     let r_stats = dispatch_rpc_call(db, http_test_req("POST", "/rpc/stats.global", "{}"), "stats.global");
     assert(r_stats.status == 200 && r_stats.body.contains("\"user_count\":1") && r_stats.body.contains("\"drift_cents\":0"));
-
     let r_proof = dispatch_rpc_call(db, http_test_req("POST", "/rpc/audit.proof", "{}"), "audit.proof");
     assert(r_proof.status == 200 && r_proof.body.contains("vault_unlock_code"));
+    assert_eq(dispatch_rpc_call(db, http_test_req("POST", "/rpc/auth.config", "{}"), "auth.config").status, 200);
+    assert_eq(dispatch_rpc_call(db, http_test_req("POST", "/rpc/auth.logout", "{}"), "auth.logout").status, 200);
+    assert_eq(dispatch_rpc_call(db, http_test_req("POST", "/rpc/auth.google", "{}"), "auth.google").status, 422);
 
     var forged: Map<Str, Str> = Map.new<Str, Str>();
     forged.insert("x-account-id", "acc-forged");
@@ -270,11 +289,27 @@ test "dispatch_rpc_call handles public routes, session auth, forged header rejec
     assert(acc.is_some());
     let aid = match acc { .Some(a) => a.account_id, .None => "" };
     let sk = signing_key();
-    let tok = sign_session(sk, aid, Instant.unix_sec() + 3600);
-    let tok_raw = Secret.expose(tok, fn(s: Str) -> Str { return s; });
+    let tok_raw = Secret.expose(sign_session(sk, aid, Instant.unix_sec() + 3600), fn(s: Str) -> Str { return s; });
     var auth_h: Map<Str, Str> = Map.new<Str, Str>();
     auth_h.insert("authorization", "Bearer " + tok_raw);
     let r_me = dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/account.me", auth_h, "{}"), "account.me");
     assert(r_me.status == 200 && r_me.body.contains("\"p2p_cap_cents\":10000"));
+    assert_eq(dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/account.profile", auth_h, "{}"), "account.profile").status, 200);
+    assert_eq(dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/invite.list", auth_h, "{}"), "invite.list").status, 200);
+    let r_inv = dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/invite.create", auth_h, "{}"), "invite.create");
+    assert(r_inv.status == 200 && r_inv.body.contains("\"invite_token\":"));
+
+    let r_kc = dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/apikey.create", auth_h, "{\"label\":\"rt\"}"), "apikey.create");
+    assert_eq(r_kc.status, 200);
+    let raw_key = match Json.parse(r_kc.body) { .Ok(j) => j.get_field("data").get_field("api_key").as_str().unwrap_or(""), .Err(_) => "" };
+    let key_id = match Json.parse(r_kc.body) { .Ok(j) => j.get_field("data").get_field("key_id").as_str().unwrap_or(""), .Err(_) => "" };
+    assert(raw_key.starts_with("ap-live_"));
+    var key_h: Map<Str, Str> = Map.new<Str, Str>();
+    key_h.insert("authorization", "Bearer " + raw_key);
+    assert_eq(authenticate_session(db, http_test_req_hdrs("POST", "/rpc/account.me", key_h, "{}"), sk, Instant.unix_sec()).unwrap_or(""), aid);
+    assert_eq(dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/account.me", key_h, "{}"), "account.me").status, 200);
+    assert_eq(dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/apikey.revoke", auth_h, "{\"key_id\":\"" + key_id + "\"}"), "apikey.revoke").status, 200);
+    assert(authenticate_session(db, http_test_req_hdrs("POST", "/rpc/account.me", key_h, "{}"), sk, Instant.unix_sec()).is_none());
+    assert_eq(dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/account.me", key_h, "{}"), "account.me").status, 401);
     assert(check_account_rate_limit(db, aid, Instant.unix_sec()));
 }
