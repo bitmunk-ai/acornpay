@@ -1,4 +1,4 @@
-module main uses { io, env, fs, net, crypto, secret.expose, ai.decide, ai.answer }
+module main uses { io, cache, clock, env, fs, net, crypto, rand, secret.expose, ai.decide, ai.answer }
 import bm_web_kit.http;
 import router;
 

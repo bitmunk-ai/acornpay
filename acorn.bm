@@ -1,6 +1,6 @@
 Package {
     name: "acornpay",
-    version: "0.1.0",
+    version: "0.2.0",
     ai_profile: "",
     arch: Arch {
         max_file_lines: 500,
@@ -11,23 +11,23 @@ Package {
     deps: [
         Dep {
             name: "bm_base64",
-            version: "0.1.0",
-            allow_uses: [],
+            version: "0.1.1",
+            allow_uses: []
         },
         Dep {
             name: "bm_json",
-            version: "0.1.0",
-            allow_uses: [],
+            version: "0.1.1",
+            allow_uses: []
         },
         Dep {
             name: "bm_odm",
-            version: "0.1.0",
-            allow_uses: ["crypto", "env", "fs", "net", "secret.expose"],
+            version: "0.2.0",
+            allow_uses: ["cache", "clock", "crypto", "env", "fs", "net", "rand", "secret.expose"]
         },
         Dep {
             name: "bm_web_kit",
-            version: "0.3.0",
-            allow_uses: ["crypto", "fs", "secret.expose"],
-        },
-    ],
+            version: "0.4.2",
+            allow_uses: ["cache", "crypto", "fs", "secret.expose"]
+        }
+    ]
 }

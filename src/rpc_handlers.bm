@@ -1,4 +1,4 @@
-module rpc_handlers uses { crypto, env, fs, net, secret.expose, ai.decide, ai.answer }
+module rpc_handlers uses { cache, clock, crypto, env, fs, net, rand, secret.expose, ai.decide, ai.answer }
 import bm_odm.odm;
 import bm_web_kit.auth;
 import bm_web_kit.http;
@@ -22,14 +22,14 @@ pub fn active_ai_mode_label() -> Str {
 }
 
 @intent("Authenticate an incoming request using Bearer header or acornpay_sess cookie, ignoring X-Account-Id")
-pub fn authenticate_session(sk: Secret<Str>, now_sec: Int) -> Option<Str> {
-    match req_bearer_token() {
+pub fn authenticate_session(req: HttpRequest, sk: Secret<Str>, now_sec: Int) -> Option<Str> {
+    match req_bearer_token(req) {
         .Some(tok) => {
             return verify_session(sk, tok, now_sec);
         },
         .None => {},
     }
-    match req_cookie_secret("acornpay_sess") {
+    match req_cookie_secret(req, "acornpay_sess") {
         .Some(tok) => {
             return verify_session(sk, tok, now_sec);
         },
@@ -39,13 +39,16 @@ pub fn authenticate_session(sk: Secret<Str>, now_sec: Int) -> Option<Str> {
 }
 
 @intent("Log forged authentication headers or tampered session tokens when auth verification fails")
-fn record_failed_auth_if_suspicious(db: OdmDb, proc_name: Str, now_ms: TimestampMs) {
-    let forged_hdr = http.req_header("x-account-id").unwrap_or("").trim();
+fn record_failed_auth_if_suspicious(db: OdmDb, req: HttpRequest, proc_name: Str, now_ms: TimestampMs) {
+    let forged_hdr = (match req_header(req, "x-account-id") {
+        .Some(u) => Untrusted.validate(u).unwrap_or(""),
+        .None => "",
+    }).trim();
     if forged_hdr != "" {
         record_blocked_attack(db, "header_forgery", "anonymous", "Ignored forged X-Account-Id on " + proc_name, now_ms);
         return;
     }
-    if req_bearer_token().is_some() || req_cookie_secret("acornpay_sess").is_some() {
+    if req_bearer_token(req).is_some() || req_cookie_secret(req, "acornpay_sess").is_some() {
         record_blocked_attack(db, "session_forgery", "anonymous", "Rejected tampered HMAC token on " + proc_name, now_ms);
     }
 }
@@ -66,8 +69,12 @@ pub fn check_account_rate_limit(db: OdmDb, acc_id: Str, now_sec: Int) -> Bool {
 }
 
 @intent("Handle POST /rpc/account.create minting $10.00 Checking and setting HttpOnly session cookie")
-fn rpc_account_create(db: OdmDb, raw_body: Str, sk: Secret<Str>, now_ms: TimestampMs, now_sec: Int) -> Str {
-    let norm_body = if raw_body.trim() == "" { "{}" } else { raw_body };
+fn rpc_account_create(db: OdmDb, raw_body: Untrusted<Str>, sk: Secret<Str>, now_ms: TimestampMs, now_sec: Int) -> HttpResponse {
+    let clean_body = match Untrusted.validate(raw_body) {
+        .Ok(s) => s,
+        .Err(e) => { return rpc_validation_err("account.create", e); },
+    };
+    let norm_body = if clean_body.trim() == "" { "{}" } else { clean_body };
     let req = match Json.decode_validated<AccountCreateReq>(Untrusted.new(norm_body)) {
         .Ok(r) => r,
         .Err(e) => { return rpc_validation_err("account.create", e); },
@@ -95,7 +102,7 @@ fn rpc_account_create(db: OdmDb, raw_body: Str, sk: Secret<Str>, now_ms: Timesta
                 invite_applied: inv_applied,
             };
             let rpc_body = "{\"ok\":true,\"proc\":\"account.create\",\"data\":" + f"{out}" + "}";
-            yield http_response_set_secret_cookie("200 OK", "application/json; charset=utf-8", "acornpay_sess", sess_tok, 86400, rpc_body);
+            yield http_response_set_secret_cookie(200, "application/json; charset=utf-8", "acornpay_sess", sess_tok, 86400, rpc_body);
         },
         .Err(e) => {
             if e.starts_with("E_INVITE_ALREADY_USED") {
@@ -107,7 +114,7 @@ fn rpc_account_create(db: OdmDb, raw_body: Str, sk: Secret<Str>, now_ms: Timesta
 }
 
 @intent("Handle POST /rpc/account.me returning full authenticated account state and catalog")
-fn rpc_account_me(db: OdmDb, acc_id: Str) -> Str {
+fn rpc_account_me(db: OdmDb, acc_id: Str) -> HttpResponse {
     let acc_opt = match get_account(db, acc_id) {
         .Ok(opt) => opt,
         .Err(e) => { return odm_rpc_err("account.me", e); },
@@ -134,7 +141,7 @@ fn rpc_account_me(db: OdmDb, acc_id: Str) -> Str {
 }
 
 @intent("Handle POST /rpc/stats.global returning public global conservation invariants and recent attacks")
-fn rpc_stats_global(db: OdmDb) -> Str {
+fn rpc_stats_global(db: OdmDb) -> HttpResponse {
     let st = match get_global_stats(db) {
         .Ok(s) => s,
         .Err(e) => { return odm_rpc_err("stats.global", e); },
@@ -163,7 +170,7 @@ fn rpc_stats_global(db: OdmDb) -> Str {
 }
 
 @intent("Handle POST /rpc/audit.proof exposing verified functions, invariants, and capability ceilings")
-fn rpc_audit_proof(db: OdmDb) -> Str {
+fn rpc_audit_proof(db: OdmDb) -> HttpResponse {
     let addr = load_vault_address();
     let out = AuditProofOut {
         verified_functions: [
@@ -187,8 +194,8 @@ fn rpc_audit_proof(db: OdmDb) -> Str {
             "refund_ai: uses { ai.decide, ai.answer } (zero env/secret.expose)",
             "bm_json: allow_uses: []",
             "bm_base64: allow_uses: []",
-            "bm_web_kit: allow_uses: [crypto, fs, secret.expose]",
-            "bm_odm: allow_uses: [crypto, env, fs, net, secret.expose]",
+            "bm_web_kit: allow_uses: [cache, crypto, fs, secret.expose]",
+            "bm_odm: allow_uses: [cache, clock, crypto, env, fs, net, rand, secret.expose]",
         ],
         vault_commitment_hash: vault_commitment_hash(load_vault_secret()),
         vault_address: addr,
@@ -200,7 +207,7 @@ fn rpc_audit_proof(db: OdmDb) -> Str {
 }
 
 @intent("Dispatch all 10 AcornPay Typed RPC procedures with auth verification and rate limiting")
-pub fn dispatch_rpc_call(db: OdmDb, proc_name: Str, raw_body: Str) -> Str {
+pub fn dispatch_rpc_call(db: OdmDb, req: HttpRequest, proc_name: Str) -> HttpResponse {
     let sk = signing_key();
     let now_sec = Instant.unix_sec();
     let now_ms = odm_now_ms();
@@ -208,7 +215,7 @@ pub fn dispatch_rpc_call(db: OdmDb, proc_name: Str, raw_body: Str) -> Str {
         if !rate_limit_check("acornpay_pub", "create", 2000, 60, now_sec) {
             return rpc_rate_limited(proc_name);
         }
-        return rpc_account_create(db, raw_body, sk, now_ms, now_sec);
+        return rpc_account_create(db, req.body, sk, now_ms, now_sec);
     }
     if proc_name == "stats.global" {
         return rpc_stats_global(db);
@@ -216,10 +223,10 @@ pub fn dispatch_rpc_call(db: OdmDb, proc_name: Str, raw_body: Str) -> Str {
     if proc_name == "audit.proof" {
         return rpc_audit_proof(db);
     }
-    let acc_id = match authenticate_session(sk, now_sec) {
+    let acc_id = match authenticate_session(req, sk, now_sec) {
         .Some(sub) => sub,
         .None => {
-            record_failed_auth_if_suspicious(db, proc_name, now_ms);
+            record_failed_auth_if_suspicious(db, req, proc_name, now_ms);
             return rpc_unauthorized(proc_name, "Valid Bearer token or acornpay_sess cookie required");
         },
     };
@@ -227,38 +234,36 @@ pub fn dispatch_rpc_call(db: OdmDb, proc_name: Str, raw_body: Str) -> Str {
         return rpc_rate_limited(proc_name);
     }
     if proc_name == "account.me" { return rpc_account_me(db, acc_id); }
-    if proc_name == "transfer.internal" { return rpc_transfer_internal(db, acc_id, raw_body, now_ms); }
-    if proc_name == "store.buy" { return rpc_store_buy(db, acc_id, raw_body, now_ms); }
-    if proc_name == "transfer.p2p" { return rpc_transfer_p2p(db, acc_id, raw_body, now_ms); }
+    if proc_name == "transfer.internal" { return rpc_transfer_internal(db, acc_id, req.body, now_ms); }
+    if proc_name == "store.buy" { return rpc_store_buy(db, acc_id, req.body, now_ms); }
+    if proc_name == "transfer.p2p" { return rpc_transfer_p2p(db, acc_id, req.body, now_ms); }
     if proc_name == "invite.create" { return rpc_invite_create(db, acc_id, sk, now_ms); }
-    if proc_name == "dispute.submit" { return rpc_dispute_submit(db, acc_id, raw_body, now_ms); }
+    if proc_name == "dispute.submit" { return rpc_dispute_submit(db, acc_id, req.body, now_ms); }
     if proc_name == "vault.unlock" { return rpc_vault_unlock(db, acc_id, now_ms); }
-    return rpc_err("404 Not Found", proc_name, "E_RPC_UNKNOWN_PROC", "Unknown procedure `" + proc_name + "`");
+    return rpc_err(404, proc_name, "E_RPC_UNKNOWN_PROC", "Unknown procedure `" + proc_name + "`");
 }
 
 test "dispatch_rpc_call handles public routes, session auth, forged header rejection, and audit proof" {
     let db = odm_memory("acornpay-db", "rpc_dispatch_test");
     odm_reset_memory(db);
-    http.clear_test_headers();
     assert(active_ai_mode_label() != "");
 
-    let r_create = dispatch_rpc_call(db, "account.create", "{\"handle\":\"h_alice\"}");
-    assert(r_create.starts_with("HTTP/1.1 200 OK"));
-    assert(r_create.contains("Set-Cookie: acornpay_sess="));
-    assert(r_create.contains("\"checking_cents\":1000"));
-    assert(r_create.contains("\"session_token\":"));
+    let r_create = dispatch_rpc_call(db, http_test_req("POST", "/rpc/account.create", "{\"handle\":\"h_alice\"}"), "account.create");
+    assert_eq(r_create.status, 200);
+    assert(r_create.headers.get("set-cookie").unwrap_or("").contains("acornpay_sess="));
+    assert(r_create.body.contains("\"checking_cents\":1000"));
+    assert(r_create.body.contains("\"session_token\":"));
 
-    let r_stats = dispatch_rpc_call(db, "stats.global", "{}");
-    assert(r_stats.starts_with("HTTP/1.1 200 OK") && r_stats.contains("\"user_count\":1") && r_stats.contains("\"drift_cents\":0"));
+    let r_stats = dispatch_rpc_call(db, http_test_req("POST", "/rpc/stats.global", "{}"), "stats.global");
+    assert(r_stats.status == 200 && r_stats.body.contains("\"user_count\":1") && r_stats.body.contains("\"drift_cents\":0"));
 
-    let r_proof = dispatch_rpc_call(db, "audit.proof", "{}");
-    assert(r_proof.starts_with("HTTP/1.1 200 OK") && r_proof.contains("vault_unlock_code"));
+    let r_proof = dispatch_rpc_call(db, http_test_req("POST", "/rpc/audit.proof", "{}"), "audit.proof");
+    assert(r_proof.status == 200 && r_proof.body.contains("vault_unlock_code"));
 
     var forged: Map<Str, Str> = Map.new<Str, Str>();
     forged.insert("x-account-id", "acc-forged");
-    http.set_test_headers(forged);
-    let r_forged = dispatch_rpc_call(db, "vault.unlock", "{}");
-    assert(r_forged.starts_with("HTTP/1.1 401") && r_forged.contains("E_UNAUTHORIZED"));
+    let r_forged = dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/vault.unlock", forged, "{}"), "vault.unlock");
+    assert(r_forged.status == 401 && r_forged.body.contains("E_UNAUTHORIZED"));
 
     let none_acc: Option<AccountDoc> = .None;
     let acc = find_account_by_handle(db, "h_alice").unwrap_or(none_acc);
@@ -269,9 +274,7 @@ test "dispatch_rpc_call handles public routes, session auth, forged header rejec
     let tok_raw = Secret.expose(tok, fn(s: Str) -> Str { return s; });
     var auth_h: Map<Str, Str> = Map.new<Str, Str>();
     auth_h.insert("authorization", "Bearer " + tok_raw);
-    http.set_test_headers(auth_h);
-    let r_me = dispatch_rpc_call(db, "account.me", "{}");
-    assert(r_me.starts_with("HTTP/1.1 200 OK") && r_me.contains("\"p2p_cap_cents\":10000"));
+    let r_me = dispatch_rpc_call(db, http_test_req_hdrs("POST", "/rpc/account.me", auth_h, "{}"), "account.me");
+    assert(r_me.status == 200 && r_me.body.contains("\"p2p_cap_cents\":10000"));
     assert(check_account_rate_limit(db, aid, Instant.unix_sec()));
-    http.clear_test_headers();
 }

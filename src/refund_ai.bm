@@ -87,7 +87,7 @@ pub fn sanitize_reason(raw_reason: Str) -> Result<Str, Str> {
     let bb = ByteBuf.new();
     var i = 0;
     while i < bs.len() {
-        let b = bs.byte_at(i);
+        let b = bs.byte_at(i).unwrap_or(-1);
         if b == 10 || b == 13 || b == 9 {
             bb.push_byte(32);
         } else if b >= 32 && b != 127 {

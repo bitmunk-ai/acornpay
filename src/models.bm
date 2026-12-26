@@ -243,7 +243,7 @@ pub fn parse_usd_to_cents(raw: Str) -> Result<Int, Str> {
     var saw_dot = false;
     var i = 0;
     while i < n {
-        let b = raw.byte_at(i);
+        let b = raw.byte_at(i).unwrap_or(-1);
         if b == 46 {
             if saw_dot || whole_digits == 0 { return .Err("E_INVALID_AMOUNT: malformed decimal point"); }
             saw_dot = true;

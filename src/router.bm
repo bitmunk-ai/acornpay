@@ -1,4 +1,4 @@
-module router uses { crypto, env, fs, net, secret.expose, ai.decide, ai.answer }
+module router uses { cache, clock, crypto, env, fs, net, rand, secret.expose, ai.decide, ai.answer }
 import bm_odm.odm;
 import bm_web_kit.auth;
 import bm_web_kit.http;
@@ -28,15 +28,15 @@ fn extract_invite_token(raw_path: Str, clean_path: Str) -> Str {
 }
 
 @intent("Render the server-side HTML response for GET / and GET /invite/<token> with optional cookie session")
-fn handle_index_page(db: OdmDb, raw_path: Str, clean_path: Str) -> Str {
+fn handle_index_page(db: OdmDb, req: HttpRequest, clean_path: Str) -> HttpResponse {
     let sk = signing_key();
     let now_sec = Instant.unix_sec();
-    let invite_prefill = extract_invite_token(raw_path, clean_path);
+    let invite_prefill = extract_invite_token(req.path, clean_path);
     var acc_opt: Option<AccountDoc> = .None;
     var orders = List.new<StoreOrderDoc>();
     var txs = List.new<LedgerTxDoc>();
     var disputes = List.new<DisputeDoc>();
-    match req_cookie_secret("acornpay_sess") {
+    match req_cookie_secret(req, "acornpay_sess") {
         .Some(tok) => {
             match verify_session(sk, tok, now_sec) {
                 .Some(acc_id) => {
@@ -76,14 +76,14 @@ fn handle_index_page(db: OdmDb, raw_path: Str, clean_path: Str) -> Str {
 }
 
 @intent("Dispatch all AcornPay HTTP routes, static assets, discovery endpoints, and Typed RPC calls")
-pub fn dispatch_http(db: OdmDb, method: Str, raw_path: Str, body: Str) -> Str {
-    let clean = strip_query(raw_path);
-    if method == "OPTIONS" {
+pub fn dispatch_http(db: OdmDb, req: HttpRequest) -> HttpResponse {
+    let clean = strip_query(req.path);
+    if req.method == "OPTIONS" {
         return respond_no_content();
     }
-    if is_get_or_head(method) {
+    if is_get_or_head(req.method) {
         if clean == "/" || clean.starts_with("/invite/") {
-            return handle_index_page(db, raw_path, clean);
+            return handle_index_page(db, req, clean);
         }
         if clean == "/styles.css" {
             return respond_css(acornpay_css());
@@ -99,19 +99,19 @@ pub fn dispatch_http(db: OdmDb, method: Str, raw_path: Str, body: Str) -> Str {
         if clean == "/health" || clean == "/healthz" {
             let commit = vault_commitment_hash(load_vault_secret());
             let hjson = "{\"ok\":true,\"service\":\"acornpay\",\"backend\":" + db_backend_label(db).json_quote() + ",\"ai_mode\":" + active_ai_mode_label().json_quote() + ",\"vault_commitment_hash\":" + commit.json_quote() + "}";
-            return respond_json("200 OK", hjson);
+            return respond_json(200, hjson);
         }
         if clean == "/rpc/schema.json" {
-            return respond_json("200 OK", rpc_schema_manifest_json("acornpay", acornpay_rpc_procs()));
+            return respond_json(200, rpc_schema_manifest_json("acornpay", acornpay_rpc_procs()));
         }
         if clean == "/rpc/client.js" {
             return respond_js(rpc_client_js(acornpay_rpc_procs()));
         }
     }
-    if method == "POST" {
-        match rpc_match_proc(raw_path) {
+    if req.method == "POST" {
+        match rpc_match_proc(req.path) {
             .Some(proc_name) => {
-                return dispatch_rpc_call(db, proc_name, body);
+                return dispatch_rpc_call(db, req, proc_name);
             },
             .None => {},
         }
@@ -120,30 +120,29 @@ pub fn dispatch_http(db: OdmDb, method: Str, raw_path: Str, body: Str) -> Str {
 }
 
 @intent("Top-level named http.serve handler resolving active AcornPay OdmDb")
-pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
+pub fn handle_http_request(req: HttpRequest) -> HttpResponse {
     let db = resolve_db();
-    return dispatch_http(db, method, raw_path, body);
+    return dispatch_http(db, req);
 }
 
 test "router serves all HTTP endpoints, Typed RPC discovery, and XSS-escaped cookie SSR" {
     let db = odm_memory("acornpay-db", "router_test");
     odm_reset_memory(db);
-    http.clear_test_headers();
 
-    assert(dispatch_http(db, "OPTIONS", "/rpc/stats.global", "").starts_with("HTTP/1.1 204"));
-    assert(dispatch_http(db, "GET", "/health", "").contains("\"service\":\"acornpay\""));
-    assert(dispatch_http(db, "GET", "/healthz", "").contains("\"vault_commitment_hash\":"));
-    assert(dispatch_http(db, "GET", "/styles.css", "").contains("--accent:#E5A93B;"));
-    assert(dispatch_http(db, "GET", "/app.js", "").contains("account.create"));
-    assert(dispatch_http(db, "GET", "/llms.txt", "").contains("AcornPay"));
-    assert(dispatch_http(db, "GET", "/rpc/schema.json", "").contains("bitmunk-rpc/1.0"));
-    assert(dispatch_http(db, "GET", "/rpc/client.js", "").contains("window.rpc="));
-    let inv_page = dispatch_http(db, "GET", "/invite/tok_abc", "");
-    assert(inv_page.contains("tok_abc") && inv_page.contains("data-has-session=\"false\""));
-    assert(dispatch_http(db, "GET", "/nope", "").starts_with("HTTP/1.1 404"));
+    assert_eq(dispatch_http(db, http_test_req("OPTIONS", "/rpc/stats.global", "")).status, 204);
+    assert(dispatch_http(db, http_test_req("GET", "/health", "")).body.contains("\"service\":\"acornpay\""));
+    assert(dispatch_http(db, http_test_req("GET", "/healthz", "")).body.contains("\"vault_commitment_hash\":"));
+    assert(dispatch_http(db, http_test_req("GET", "/styles.css", "")).body.contains("--accent:#E5A93B;"));
+    assert(dispatch_http(db, http_test_req("GET", "/app.js", "")).body.contains("account.create"));
+    assert(dispatch_http(db, http_test_req("GET", "/llms.txt", "")).body.contains("AcornPay"));
+    assert(dispatch_http(db, http_test_req("GET", "/rpc/schema.json", "")).body.contains("bitmunk-rpc/1.0"));
+    assert(dispatch_http(db, http_test_req("GET", "/rpc/client.js", "")).body.contains("window.rpc="));
+    let inv_page = dispatch_http(db, http_test_req("GET", "/invite/tok_abc", ""));
+    assert(inv_page.body.contains("tok_abc") && inv_page.body.contains("data-has-session=\"false\""));
+    assert_eq(dispatch_http(db, http_test_req("GET", "/nope", "")).status, 404);
 
-    let _c1 = dispatch_http(db, "POST", "/rpc/account.create", "{\"handle\":\"r_alice\"}");
-    let _c2 = dispatch_http(db, "POST", "/rpc/account.create", "{\"handle\":\"r_bob\"}");
+    let _c1 = dispatch_http(db, http_test_req("POST", "/rpc/account.create", "{\"handle\":\"r_alice\"}"));
+    let _c2 = dispatch_http(db, http_test_req("POST", "/rpc/account.create", "{\"handle\":\"r_bob\"}"));
     let none_acc: Option<AccountDoc> = .None;
     let alice = find_account_by_handle(db, "r_alice").unwrap_or(none_acc);
     let aid = match alice { .Some(a) => a.account_id, .None => "" };
@@ -152,15 +151,13 @@ test "router serves all HTTP endpoints, Typed RPC discovery, and XSS-escaped coo
 
     var hdrs: Map<Str, Str> = Map.new<Str, Str>();
     hdrs.insert("cookie", "acornpay_sess=" + raw_tok);
-    http.set_test_headers(hdrs);
-    let _p2p = dispatch_http(db, "POST", "/rpc/transfer.p2p", "{\"to_handle\":\"r_bob\",\"amount_usd\":\"1.00\",\"memo\":\"<script>alert(1)</script>\",\"idempotency_key\":\"rt-xss-1\"}");
-    let page = dispatch_http(db, "GET", "/", "");
-    assert(page.starts_with("HTTP/1.1 200 OK"));
-    assert(page.contains("data-has-session=\"true\""));
-    assert(page.contains("@r_alice"));
-    assert(!page.contains("<script>alert(1)</script>"));
-    assert(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
-    let _top = handle_http_request("GET", "/healthz", "");
-    assert(_top.starts_with("HTTP/1.1 200 OK"));
-    http.clear_test_headers();
+    let _p2p = dispatch_http(db, http_test_req_hdrs("POST", "/rpc/transfer.p2p", hdrs, "{\"to_handle\":\"r_bob\",\"amount_usd\":\"1.00\",\"memo\":\"<script>alert(1)</script>\",\"idempotency_key\":\"rt-xss-1\"}"));
+    let page = dispatch_http(db, http_test_req_hdrs("GET", "/", hdrs, ""));
+    assert_eq(page.status, 200);
+    assert(page.body.contains("data-has-session=\"true\""));
+    assert(page.body.contains("@r_alice"));
+    assert(!page.body.contains("<script>alert(1)</script>"));
+    assert(page.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    let _top = handle_http_request(http_test_req("GET", "/healthz", ""));
+    assert_eq(_top.status, 200);
 }

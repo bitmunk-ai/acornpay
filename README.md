@@ -71,8 +71,8 @@ To keep the public \$5,000 bounty strictly blast-radius-isolated from `bitmunk.a
 When upgrading to a newer Bitmunk toolchain release, refresh the bundled store dependencies and lockfile:
 
 ```bash
-acorn add bm_odm --allow-uses crypto --allow-uses env --allow-uses fs --allow-uses net --allow-uses secret.expose
-acorn add bm_web_kit --allow-uses crypto --allow-uses fs --allow-uses secret.expose
+acorn add bm_odm --allow-uses cache --allow-uses clock --allow-uses crypto --allow-uses env --allow-uses fs --allow-uses net --allow-uses rand --allow-uses secret.expose
+acorn add bm_web_kit --allow-uses cache --allow-uses crypto --allow-uses fs --allow-uses secret.expose
 acorn add bm_json
 acorn add bm_base64
 acorn verify . --json && acorn test . --json && bitmunk report . --no-cache --json

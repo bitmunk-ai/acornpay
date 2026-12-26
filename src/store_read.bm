@@ -1,4 +1,4 @@
-module store_read uses { crypto, env, fs, net, secret.expose }
+module store_read uses { cache, crypto, env, fs, net, secret.expose }
 import bm_odm.odm;
 import bm_base64.codec;
 import ledger_core;
@@ -77,12 +77,12 @@ pub fn sanitize_handle(raw: Str) -> Str {
     var count = 0;
     var i = 0;
     while i < low.len() && count < 24 {
-        let b = low.byte_at(i);
+        let b = low.byte_at(i).unwrap_or(-1);
         let is_az = b >= 97 && b <= 122;
         let is_num = b >= 48 && b <= 57;
         let is_sep = b == 45 || b == 95;
         if is_az || is_num || is_sep {
-            sb.push_str(low.slice(i, i + 1));
+            sb.push(low.slice(i, i + 1));
             count = count + 1;
         }
         i = i + 1;

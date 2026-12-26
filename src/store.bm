@@ -1,4 +1,4 @@
-module store uses { crypto, env, fs, net, secret.expose }
+module store uses { cache, crypto, env, fs, net, rand, secret.expose }
 import bm_odm.odm;
 import bm_base64.codec;
 import ledger_core;
@@ -16,7 +16,7 @@ struct DecodedInvite {
 fn decode_invite_token(raw_token: Str) -> Result<DecodedInvite, Str> {
     let bs = base64_decode_checked(raw_token.trim())?;
     let decoded = bs.to_str();
-    let dot = decoded.find_byte(46, 0);
+    let dot = decoded.find_byte(46, 0).unwrap_or(-1);
     if dot <= 0 || dot + 1 >= decoded.len() {
         return .Err("E_INVITE_INVALID: malformed invite token");
     }

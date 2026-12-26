@@ -1,4 +1,4 @@
-module store_dispute uses { crypto, env, fs, net, secret.expose }
+module store_dispute uses { cache, crypto, env, fs, net, secret.expose }
 import bm_odm.odm;
 import ledger_core;
 import models;
