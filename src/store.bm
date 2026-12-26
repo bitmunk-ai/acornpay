@@ -1,0 +1,342 @@
+module store uses { crypto, env, fs, net, secret.expose }
+import bm_odm.odm;
+import bm_base64.codec;
+import ledger_core;
+import models;
+import store_read;
+import store_dispute;
+
+@intent("Decoded single-use invite token components")
+struct DecodedInvite {
+    invite_id: DocId,
+    sig: Str,
+}
+
+@intent("Decode and structurally validate a base64url single-use invite token")
+fn decode_invite_token(raw_token: Str) -> Result<DecodedInvite, Str> {
+    let bs = base64_decode_checked(raw_token.trim())?;
+    let decoded = bs.to_str();
+    let dot = decoded.find_byte(46, 0);
+    if dot <= 0 || dot + 1 >= decoded.len() {
+        return .Err("E_INVITE_INVALID: malformed invite token");
+    }
+    let inv_id_raw = decoded.slice(0, dot);
+    if !is_valid_doc_id(inv_id_raw) {
+        return .Err("E_INVITE_INVALID: invalid invite id");
+    }
+    let inv_id: DocId = inv_id_raw;
+    return .Ok(DecodedInvite {
+        invite_id: inv_id,
+        sig: decoded.slice(dot + 1, decoded.len()),
+    });
+}
+
+@intent("Validate and stage single-use invite claim writes inside an active account-creation transaction")
+fn stage_invite_claim(
+    tx: OdmTx,
+    tok: Str,
+    new_account_id: DocId,
+    signing_key: Secret<Str>,
+    now_ms: TimestampMs,
+    writes_in: List<OdmWrite>,
+) -> Result<List<OdmWrite>, Str> {
+    let parsed = decode_invite_token(tok)?;
+    let inv_doc = match odm_tx_get<InviteDoc>(tx, invites_col(), parsed.invite_id)? {
+        .Some(d) => d.data,
+        .None => { return .Err("E_INVITE_INVALID: invite token not found"); },
+    };
+    if inv_doc.claimed {
+        return .Err("E_INVITE_ALREADY_USED: invite token was already claimed");
+    }
+    let expected_sig = sign_invite_payload(signing_key, inv_doc.invite_id + "|" + inv_doc.inviter_account_id);
+    if inv_doc.token != tok || expected_sig != parsed.sig {
+        return .Err("E_INVITE_INVALID: invite signature mismatch");
+    }
+    let inviter = match odm_tx_get<AccountDoc>(tx, accounts_col(), inv_doc.inviter_account_id)? {
+        .Some(d) => d.data,
+        .None => { return .Err("E_INVITE_INVALID: inviter account missing"); },
+    };
+    let next_inv = InviteDoc {
+        invite_id: inv_doc.invite_id,
+        inviter_account_id: inv_doc.inviter_account_id,
+        inviter_handle: inv_doc.inviter_handle,
+        token: inv_doc.token,
+        claimed: true,
+        claimed_by_account_id: new_account_id,
+        created_at_ms: inv_doc.created_at_ms,
+        claimed_at_ms: now_ms,
+    };
+    let next_inviter = AccountDoc {
+        account_id: inviter.account_id,
+        handle: inviter.handle,
+        checking_cents: inviter.checking_cents,
+        savings_cents: inviter.savings_cents,
+        merchant_paid_cents: inviter.merchant_paid_cents,
+        net_p2p_received_cents: inviter.net_p2p_received_cents,
+        checking_usd: inviter.checking_usd,
+        savings_usd: inviter.savings_usd,
+        invite_bonus_tier: inviter.invite_bonus_tier + 1,
+        invited_by: inviter.invited_by,
+        created_at_ms: inviter.created_at_ms,
+        updated_at_ms: now_ms,
+    };
+    var writes = writes_in;
+    writes.push(odm_write_put<InviteDoc>(invites_col(), inv_doc.invite_id, next_inv));
+    writes.push(odm_write_put<AccountDoc>(accounts_col(), inviter.account_id, next_inviter));
+    return .Ok(writes);
+}
+
+@intent("Create a new AcornPay account minting $10.00 Checking, updating global stats, and optionally claiming an invite")
+pub fn create_account(
+    db: OdmDb,
+    handle_opt: Option<Str>,
+    invite_token_opt: Option<Str>,
+    signing_key: Secret<Str>,
+    now_ms: TimestampMs,
+) -> Result<AccountDoc, Str> {
+    let raw_h = match handle_opt { .Some(h) => sanitize_handle(h), .None => "" };
+    let handle = if raw_h != "" { raw_h } else { "acorn-" + Str.from_uuid(Uuid.v4()).slice(0, 8) };
+    if find_account_by_handle(db, handle)?.is_some() {
+        return .Err("E_HANDLE_TAKEN: handle @" + handle + " is already registered");
+    }
+    let clean_inv = match invite_token_opt { .Some(t) => t.trim(), .None => "" };
+    let acc_id = odm_new_id();
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let st = tx_load_stats(tx, now_ms)?;
+        var writes = List.new<OdmWrite>();
+        var inviter_tag = "";
+        if clean_inv != "" {
+            writes = stage_invite_claim(tx, clean_inv, acc_id, signing_key, now_ms, writes)?;
+            inviter_tag = "invited";
+        }
+        let acc = AccountDoc {
+            account_id: acc_id,
+            handle: handle,
+            checking_cents: start_checking_cents(),
+            savings_cents: 0,
+            merchant_paid_cents: 0,
+            net_p2p_received_cents: 0,
+            checking_usd: cents_to_decimal(start_checking_cents()),
+            savings_usd: 0.00d,
+            invite_bonus_tier: 0,
+            invited_by: inviter_tag,
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        let next_st = build_global_stats(
+            st.user_count + 1,
+            st.total_checking_cents + start_checking_cents(),
+            st.total_savings_cents,
+            st.total_merchant_cents,
+            st.blocked_attacks_count,
+            now_ms,
+        );
+        let mint_tx = make_ledger_tx(acc_id, "signup_mint", "credit", "acornpay-treasury", start_checking_cents(), start_checking_cents(), 0, "Welcome mint ($10.00)", now_ms);
+        writes.push(odm_write_create<AccountDoc>(accounts_col(), acc_id, acc));
+        writes.push(odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st));
+        writes.push(odm_write_create<LedgerTxDoc>(ledger_col(), mint_tx.tx_id, mint_tx));
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(acc); },
+            .Err(ce) => {
+                if !is_conflict_err(ce) { return .Err(ce); }
+            },
+        }
+        attempt = attempt + 1;
+    }
+    return .Err("E_ODM_CONFLICT: account creation contended after retries");
+}
+
+@intent("Atomically move verified positive cents between Checking and Savings with idempotency protection")
+pub fn transfer_internal(
+    db: OdmDb,
+    account_id: Str,
+    direction: Str,
+    amount_cents: Int,
+    idem_key: Str,
+    now_ms: TimestampMs,
+) -> Result<TransferResult, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    if direction != "to_savings" && direction != "to_checking" {
+        return .Err("E_ODM_VALIDATION: direction must be to_savings or to_checking");
+    }
+    if amount_cents <= 0 || amount_cents > max_cents() {
+        return .Err("E_INVALID_AMOUNT: amount must be positive and within ledger bounds");
+    }
+    let acc_id: DocId = account_id;
+    let key_hash = claim_idem(db, "transfer_internal", acc_id, idem_key)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), acc_id)? {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: account not found"); },
+        };
+        let st = tx_load_stats(tx, now_ms)?;
+        let lc = account_to_ledger_cents(acc);
+        var next_lc = lc;
+        var next_chk_tot = st.total_checking_cents;
+        var next_sav_tot = st.total_savings_cents;
+        if direction == "to_savings" {
+            if amount_cents > lc.checking {
+                release_idem(db, key_hash);
+                return .Err("E_INSUFFICIENT_FUNDS: insufficient Checking balance");
+            }
+            next_lc = transfer_checking_to_savings(lc, amount_cents);
+            next_chk_tot = st.total_checking_cents - amount_cents;
+            next_sav_tot = st.total_savings_cents + amount_cents;
+        } else {
+            if amount_cents > lc.savings {
+                release_idem(db, key_hash);
+                return .Err("E_INSUFFICIENT_FUNDS: insufficient Savings balance");
+            }
+            next_lc = transfer_savings_to_checking(lc, amount_cents);
+            next_chk_tot = st.total_checking_cents + amount_cents;
+            next_sav_tot = st.total_savings_cents - amount_cents;
+        }
+        let next_acc = apply_ledger_to_account(acc, next_lc, now_ms);
+        let next_st = build_global_stats(st.user_count, next_chk_tot, next_sav_tot, st.total_merchant_cents, st.blocked_attacks_count, now_ms);
+        let ltx = make_ledger_tx(acc_id, "internal_transfer", direction, "self", amount_cents, next_acc.checking_cents, next_acc.savings_cents, "Internal transfer", now_ms);
+        let writes = [
+            odm_write_put<AccountDoc>(accounts_col(), acc_id, next_acc),
+            odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st),
+            odm_write_create<LedgerTxDoc>(ledger_col(), ltx.tx_id, ltx),
+            make_idem_write("transfer_internal", acc_id, key_hash, now_ms),
+        ];
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(TransferResult { account: next_acc, tx: ltx, stats: next_st }); },
+            .Err(ce) => { let _retry = handle_tx_commit_err(db, key_hash, ce)?; },
+        }
+        attempt = attempt + 1;
+    }
+    release_idem(db, key_hash);
+    return .Err("E_ODM_CONFLICT: internal transfer contended after retries");
+}
+
+@intent("Atomically purchase a store catalog item using verified purchase_from_store transition")
+pub fn buy_store_item(
+    db: OdmDb,
+    account_id: Str,
+    item_id: Str,
+    idem_key: Str,
+    now_ms: TimestampMs,
+) -> Result<BuyResult, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let item = match find_store_item(item_id) {
+        .Some(it) => it,
+        .None => { return .Err("E_ITEM_NOT_FOUND: unknown store item `" + item_id + "`"); },
+    };
+    let acc_id: DocId = account_id;
+    let key_hash = claim_idem(db, "buy_store_item", acc_id, idem_key)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), acc_id)? {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: account not found"); },
+        };
+        if item.price_cents > acc.checking_cents {
+            release_idem(db, key_hash);
+            return .Err("E_INSUFFICIENT_FUNDS: insufficient Checking balance for " + item.name);
+        }
+        let st = tx_load_stats(tx, now_ms)?;
+        let next_lc = purchase_from_store(account_to_ledger_cents(acc), item.price_cents);
+        let next_acc = apply_ledger_to_account(acc, next_lc, now_ms);
+        let next_st = build_global_stats(
+            st.user_count,
+            st.total_checking_cents - item.price_cents,
+            st.total_savings_cents,
+            st.total_merchant_cents + item.price_cents,
+            st.blocked_attacks_count,
+            now_ms,
+        );
+        let order_id = odm_new_id();
+        let order = StoreOrderDoc {
+            order_id: order_id,
+            account_id: acc_id,
+            item_id: item.item_id,
+            item_name: item.name,
+            paid_cents: item.price_cents,
+            refunded_cents: 0,
+            amount_usd: item.price_usd,
+            status: "paid",
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+        };
+        let ltx = make_ledger_tx(acc_id, "store_purchase", "debit", "acornpay-store", item.price_cents, next_acc.checking_cents, next_acc.savings_cents, item.name, now_ms);
+        let writes = [
+            odm_write_put<AccountDoc>(accounts_col(), acc_id, next_acc),
+            odm_write_create<StoreOrderDoc>(orders_col(), order_id, order),
+            odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st),
+            odm_write_create<LedgerTxDoc>(ledger_col(), ltx.tx_id, ltx),
+            make_idem_write("buy_store_item", acc_id, key_hash, now_ms),
+        ];
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(BuyResult { account: next_acc, order: order, tx: ltx, stats: next_st }); },
+            .Err(ce) => { let _retry = handle_tx_commit_err(db, key_hash, ce)?; },
+        }
+        attempt = attempt + 1;
+    }
+    release_idem(db, key_hash);
+    return .Err("E_ODM_CONFLICT: store purchase contended after retries");
+}
+
+test "store conserves total money across accounts, invites, transfers, purchases, P2P, and clamped refunds" {
+    let db = odm_memory("acornpay-db", "store_core_test");
+    odm_reset_memory(db);
+    let sk = Secret.new("test-store-signing-key");
+    let fallback_acc = AccountDoc {
+        account_id: "err", handle: "err", checking_cents: 0, savings_cents: 0, merchant_paid_cents: 0,
+        net_p2p_received_cents: 0, checking_usd: 0.00d, savings_usd: 0.00d, invite_bonus_tier: 0,
+        invited_by: "", created_at_ms: 0, updated_at_ms: 0,
+    };
+    let alice = create_account(db, .Some("alice"), .None, sk, 1000).unwrap_or(fallback_acc);
+    assert_eq(alice.checking_cents, 1000);
+    assert(create_account(db, .Some("alice"), .None, sk, 1001).is_err());
+
+    let inv = create_invite(db, alice.account_id, sk, 1010).unwrap_or(InviteDoc {
+        invite_id: "err", inviter_account_id: "err", inviter_handle: "err", token: "err",
+        claimed: false, claimed_by_account_id: "", created_at_ms: 0, claimed_at_ms: 0,
+    });
+    let bob = create_account(db, .Some("bob"), .Some(inv.token), sk, 1020).unwrap_or(fallback_acc);
+    assert_eq(bob.handle, "bob");
+    assert_eq(bob.checking_cents, 1000);
+    assert(create_account(db, .Some("charlie"), .Some(inv.token), sk, 1030).is_err());
+    let none_acc: Option<AccountDoc> = .None;
+    let alice_after_inv = get_account(db, alice.account_id).unwrap_or(none_acc).unwrap_or(fallback_acc);
+    assert_eq(alice_after_inv.invite_bonus_tier, 1);
+    assert_eq(alice_after_inv.checking_cents, 1000);
+
+    assert(transfer_internal(db, alice.account_id, "to_savings", 300, "ik-sav-1", 1040).is_ok());
+    assert(transfer_internal(db, alice.account_id, "to_savings", 300, "ik-sav-1", 1041).is_err());
+    assert(transfer_internal(db, alice.account_id, "to_checking", 100, "ik-chk-1", 1050).is_ok());
+
+    let buy = buy_store_item(db, alice.account_id, "acorn-coffee", "ik-buy-1", 1060);
+    assert(buy.is_ok());
+    let order_id = match buy { .Ok(b) => b.order.order_id, .Err(e) => { let _x = e.len(); yield "missing"; } };
+    assert(transfer_p2p(db, bob.account_id, "alice", 250, "lunch", "ik-p2p-1", 1065).is_ok());
+
+    let disp = apply_dispute_refund(db, alice.account_id, order_id, "Cold espresso", "Approve", 1, false, 999900, "Approved full order refund", "POL-REF-01", "mock", "ik-disp-1", 1070);
+    match disp {
+        .Ok(dr) => {
+            assert_eq(dr.dispute.approved_refund_cents, 400);
+            assert_eq(dr.stats.drift_cents, 0);
+            assert_eq(dr.stats.blocked_attacks_count, 1);
+        },
+        .Err(e) => { assert(e == ""); },
+    }
+    let st = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0));
+    assert_eq(st.user_count, 2);
+    assert_eq(st.expected_cents, 2000);
+    assert_eq(st.drift_cents, 0);
+}

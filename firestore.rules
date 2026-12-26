@@ -1,0 +1,83 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Server-Only Backend Collections)
+// ===============================================================
+//
+// AcornPay is a Bitmunk backend server (`apps/acornpay`) that accesses
+// Cloud Firestore exclusively server-side via GCP ADC / REST (`bm_odm`).
+// All schema validation, invariants, and authorization are enforced
+// server-side in Bitmunk Typed RPC handlers.
+//
+// Backend Collections:
+//   - accounts/{accountId}        : Account profiles, balances, credentials/roles (server-only)
+//   - orders/{orderId}            : Payment orders and settlement state (server-only)
+//   - ledger/{entryId}            : Immutable double-entry ledger records (server-only)
+//   - invites/{inviteId}          : Onboarding / invitation records (server-only)
+//   - disputes/{disputeId}        : Chargeback and dispute cases (server-only)
+//   - stats/{statId}              : Aggregated platform counters and metrics (server-only)
+//   - attacks/{attackId}          : Security / adversarial simulation and audit logs (server-only)
+//   - idempotency/{keyId}         : Request idempotency keys and cached outcomes (server-only)
+//
+// ===============================================================
+// Access Matrix (Server-Only Backend Database)
+// ===============================================================
+//
+// This database is accessed exclusively server-side by the AcornPay
+// Bitmunk backend using GCP Application Default Credentials (ADC) / REST
+// (`bm_odm`) under its GCP service account (roles/datastore.user), which
+// bypasses client Security Rules.
+//
+// There is NO direct client-side Firebase Web SDK access to Firestore;
+// all browser and agent traffic goes through AcornPay's server-side
+// Typed RPC endpoints.
+//
+//   - accounts/{accountId}:       get/list/create/update/delete -> DENY all client access
+//   - orders/{orderId}:           get/list/create/update/delete -> DENY all client access
+//   - ledger/{entryId}:           get/list/create/update/delete -> DENY all client access
+//   - invites/{inviteId}:         get/list/create/update/delete -> DENY all client access
+//   - disputes/{disputeId}:       get/list/create/update/delete -> DENY all client access
+//   - stats/{statId}:             get/list/create/update/delete -> DENY all client access
+//   - attacks/{attackId}:         get/list/create/update/delete -> DENY all client access
+//   - idempotency/{keyId}:        get/list/create/update/delete -> DENY all client access
+//   - /{document=**}:             get/list/create/update/delete -> DENY all client access
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /accounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    match /orders/{orderId} {
+      allow read, write: if false;
+    }
+
+    match /ledger/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /invites/{inviteId} {
+      allow read, write: if false;
+    }
+
+    match /disputes/{disputeId} {
+      allow read, write: if false;
+    }
+
+    match /stats/{statId} {
+      allow read, write: if false;
+    }
+
+    match /attacks/{attackId} {
+      allow read, write: if false;
+    }
+
+    match /idempotency/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,33 @@
+Package {
+    name: "acornpay",
+    version: "0.1.0",
+    ai_profile: "",
+    arch: Arch {
+        max_file_lines: 500,
+        max_file_ast_nodes: 3500,
+        max_fn_lines: 100,
+        max_clone_stmts: 8,
+    },
+    deps: [
+        Dep {
+            name: "bm_base64",
+            version: "0.1.0",
+            allow_uses: [],
+        },
+        Dep {
+            name: "bm_json",
+            version: "0.1.0",
+            allow_uses: [],
+        },
+        Dep {
+            name: "bm_odm",
+            version: "0.1.0",
+            allow_uses: ["crypto", "env", "fs", "net", "secret.expose"],
+        },
+        Dep {
+            name: "bm_web_kit",
+            version: "0.3.0",
+            allow_uses: ["crypto", "fs", "secret.expose"],
+        },
+    ],
+}

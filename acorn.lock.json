@@ -1,0 +1,26 @@
+{
+  "bm_odm": {
+    "version": "0.1.0",
+    "path": "store:89aaf31b1e9d411dd0ba497814a558d4214dd7bc780b942238633d6af0545aeb",
+    "sha256_merkle": "89aaf31b1e9d411dd0ba497814a558d4214dd7bc780b942238633d6af0545aeb",
+    "allowed_uses": ["crypto", "env", "fs", "net", "secret.expose"]
+  },
+  "bm_web_kit": {
+    "version": "0.3.0",
+    "path": "store:25ecde4ef534453d51ad17643d966042da5d07115ea3efa1350f78a97aba878a",
+    "sha256_merkle": "25ecde4ef534453d51ad17643d966042da5d07115ea3efa1350f78a97aba878a",
+    "allowed_uses": ["crypto", "fs", "secret.expose"]
+  },
+  "bm_json": {
+    "version": "0.1.0",
+    "path": "store:a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce",
+    "sha256_merkle": "a1a9b2a67ab42bdd789dd906fdfd8df0a9bd2f413c033030baf8210ae71f7cce",
+    "allowed_uses": []
+  },
+  "bm_base64": {
+    "version": "0.1.0",
+    "path": "store:50109ff194cbedfe7065b0e7dcd393354bd105f4dac0a1b4a2a3638e810eb1b2",
+    "sha256_merkle": "50109ff194cbedfe7065b0e7dcd393354bd105f4dac0a1b4a2a3638e810eb1b2",
+    "allowed_uses": []
+  }
+}

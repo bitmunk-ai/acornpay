@@ -1,0 +1,174 @@
+module ui_styles_extra uses {}
+import bm_web_kit.url;
+
+@intent("Emit shared frosted panels, inputs, brushed-gold buttons, and Activity feed styles")
+fn styles_cards_and_activity() -> Str {
+    return join_chunks([
+        ".panel{background:linear-gradient(165deg,rgba(36,27,21,.92) 0%,rgba(27,20,16,.96) 100%);border:1px solid var(--line);border-radius:var(--r-lg);padding:22px 24px;box-shadow:var(--shadow-card);}",
+        ".panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;}",
+        ".panel-head h2,.panel-head h3{margin:0;font-size:18px;font-weight:700;color:var(--ink);display:inline-flex;align-items:center;gap:9px;}",
+        ".panel-head p{margin:4px 0 0;font-size:13.5px;color:var(--ink-2);}",
+        ".panel-head-ico{color:var(--accent-bright);display:inline-flex;align-items:center;}",
+        ".page-header{margin-bottom:22px;}",
+        ".page-title{margin:0;font-family:var(--font-serif);font-size:clamp(1.9rem,3.4vw,2.55rem);font-weight:700;letter-spacing:-.01em;color:var(--ink);line-height:1.15;}",
+        ".page-sub{margin:6px 0 0;font-size:15px;color:var(--ink-2);}",
+        ".input,.select,.textarea{width:100%;padding:11px 14px;border-radius:14px;border:1px solid var(--line-strong);background:var(--input-bg);color:var(--ink);font-size:14.5px;transition:border-color .15s ease,box-shadow .15s ease;}",
+        ".input:focus,.select:focus,.textarea:focus{outline:none;border-color:var(--accent-bright);box-shadow:0 0 0 3px rgba(246,206,123,.14);}",
+        ".btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 20px;border-radius:999px;border:1px solid transparent;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;transition:transform .14s ease,filter .14s ease,border-color .14s ease;}",
+        ".btn:hover{transform:translateY(-1px);}",
+        ".btn-gold{background:var(--accent-grad);color:var(--accent-ink);box-shadow:0 8px 22px rgba(229,169,59,.3),inset 0 1px 0 rgba(255,250,235,.42);}",
+        ".btn-gold:hover{background:var(--accent-grad-hover);}",
+        ".btn-ghost{background:var(--surface-2);border-color:var(--line-strong);color:var(--ink);}",
+        ".btn-ghost:hover{border-color:var(--gold-line);color:var(--accent-bright);}",
+        ".btn-sm{padding:8px 16px;font-size:13px;}",
+        ".btn-full{width:100%;}",
+        ".activity-list{display:flex;flex-direction:column;}",
+        ".activity-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 2px;border-bottom:1px solid rgba(255,248,238,.06);}",
+        ".activity-row:last-child{border-bottom:0;padding-bottom:2px;}",
+        ".activity-left{display:flex;align-items:center;gap:13px;min-width:0;}",
+        ".activity-ico{width:40px;height:40px;border-radius:12px;background:rgba(46,35,27,.85);border:1px solid var(--line-strong);color:var(--accent-bright);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}",
+        ".activity-title{font-size:14.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+        ".activity-sub{font-size:12.5px;color:var(--ink-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}",
+        ".activity-amt{font-variant-numeric:tabular-nums;font-size:15px;font-weight:700;color:var(--ink);flex-shrink:0;text-align:right;}",
+        ".activity-amt.is-credit{color:var(--ok);}",
+        ".activity-amt.is-debit{color:var(--ink);}",
+        ".activity-link-label{font-size:13px;font-weight:600;color:var(--accent-bright);opacity:.85;}",
+        "html:not([data-site-mode=\"agent\"]) .bm-toast{background:#251C16!important;border:1px solid rgba(232,185,92,.45)!important;color:#FFF8EE!important;border-radius:14px!important;padding:11px 16px!important;box-shadow:0 12px 32px rgba(0,0,0,.55)!important;font-family:var(--font-sans)!important;backdrop-filter:blur(16px);}",
+        "html:not([data-site-mode=\"agent\"]) .bm-toast-ok{border-color:rgba(232,185,92,.45)!important;}",
+        "html:not([data-site-mode=\"agent\"]) .bm-toast-err{border-color:rgba(248,113,113,.55)!important;color:#FECACA!important;}",
+    ]);
+}
+
+@intent("Emit Acorn Boutique 2x2 studio grid with velvet vignette and Chat with Chippy cream bubble concierge styles")
+fn styles_boutique_and_chippy() -> Str {
+    return join_chunks([
+        ".shop-split{display:grid;grid-template-columns:1.05fr .95fr;gap:24px;align-items:start;}",
+        ".section-label{margin:0 0 4px;font-size:20px;font-weight:700;color:var(--ink);}",
+        ".section-hint{margin:0 0 16px;font-size:13.5px;color:var(--ink-2);}",
+        ".boutique-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;}",
+        ".boutique-card{background:var(--surface);border:1px solid var(--line);border-radius:20px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .18s ease,transform .18s ease,box-shadow .18s ease;}",
+        ".boutique-card:hover{border-color:var(--gold-line);transform:translateY(-2px);box-shadow:0 18px 36px rgba(0,0,0,.48);}",
+        ".boutique-media{position:relative;aspect-ratio:4/3;background:#16100C;overflow:hidden;display:flex;align-items:center;justify-content:center;}",
+        ".boutique-media::after{content:'';position:absolute;left:0;right:0;bottom:0;height:44%;background:linear-gradient(180deg,rgba(22,16,12,0) 0%,rgba(34,25,20,.92) 100%);pointer-events:none;}",
+        ".boutique-media img{width:100%;height:100%;object-fit:cover;transition:transform .3s ease;}",
+        ".boutique-card:hover .boutique-media img{transform:scale(1.04);}",
+        ".boutique-body{padding:12px 16px 16px;display:flex;flex-direction:column;gap:10px;background:var(--surface);}",
+        ".boutique-name{margin:0;font-size:15.5px;font-weight:700;color:var(--ink);}",
+        ".boutique-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;}",
+        ".boutique-price{font-variant-numeric:tabular-nums;font-size:17px;font-weight:700;color:var(--accent-bright);}",
+        ".chippy-card{background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-lg);box-shadow:var(--shadow-card);display:flex;flex-direction:column;overflow:hidden;}",
+        ".chippy-head{display:flex;align-items:center;gap:13px;padding:15px 20px;background:linear-gradient(180deg,rgba(44,33,25,.92),rgba(34,25,20,.94));border-bottom:1px solid var(--line);}",
+        ".chippy-ava-wrap{position:relative;width:48px;height:48px;flex-shrink:0;}",
+        ".chippy-ava-img{width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--gold-line);}",
+        ".chippy-online-dot{position:absolute;right:1px;bottom:1px;width:12px;height:12px;border-radius:50%;background:var(--ok);border:2px solid var(--surface);}",
+        ".chippy-title{margin:0;font-size:16px;font-weight:700;color:var(--ink);}",
+        ".chippy-meta{font-size:12.5px;color:var(--ink-2);margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}",
+        ".chippy-meta .is-online{color:var(--ok);font-weight:600;}",
+        ".chat-thread{padding:18px;display:flex;flex-direction:column;gap:12px;min-height:290px;max-height:400px;overflow-y:auto;background:rgba(19,14,11,.46);}",
+        ".chat-msg{display:flex;align-items:flex-end;gap:9px;max-width:92%;}",
+        ".chat-msg.is-user{align-self:flex-end;flex-direction:column;align-items:flex-end;gap:4px;}",
+        ".chat-mini-ava{width:28px;height:28px;border-radius:50%;object-fit:cover;border:1px solid var(--gold-line);flex-shrink:0;}",
+        ".chat-bubble{padding:12px 15px;font-size:13.8px;line-height:1.48;word-break:break-word;}",
+        ".chat-msg.is-chippy .chat-bubble{background:#FFF8EE;color:#1C120B;border-radius:18px 18px 18px 4px;box-shadow:0 6px 18px rgba(0,0,0,.28);}",
+        ".chat-msg.is-user .chat-bubble{background:rgba(43,32,24,.92);color:var(--ink);border:1px solid var(--line-strong);border-radius:18px 18px 4px 18px;}",
+        ".chat-ts{font-size:11px;color:var(--ink-3);padding:0 4px;}",
+        ".refund-receipt-wrap{display:flex;padding-left:37px;max-width:92%;}",
+        ".refund-receipt-card{padding:13px 15px;border-radius:16px;background:#FFF8EE;border:1px solid #E8DAC4;color:#1C120B;box-shadow:0 8px 22px rgba(0,0,0,.28);font-size:13.5px;line-height:1.45;}",
+        ".refund-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;background:#D1FAE5;color:#065F46;font-size:12.5px;font-weight:700;margin-bottom:7px;}",
+        ".denied-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;background:#FEE2E2;color:#991B1B;font-size:12px;font-weight:700;margin-bottom:6px;}",
+        ".chat-controls{padding:13px 18px 16px;border-top:1px solid var(--line);background:var(--surface);display:flex;flex-direction:column;gap:9px;}",
+        ".receipt-bar{display:grid;grid-template-columns:1fr 94px;gap:8px;align-items:center;}",
+        ".receipt-bar .select,.receipt-bar .input{padding:7px 12px;font-size:12.5px;border-radius:999px;background:rgba(19,14,11,.78);border-color:var(--line);}",
+        ".preset-pills{display:flex;flex-wrap:wrap;gap:7px;}",
+        ".preset-pill{padding:6px 12px;border-radius:999px;border:1px solid var(--gold-line);background:rgba(229,169,59,.07);color:var(--accent-bright);font-size:12px;font-weight:600;cursor:pointer;transition:background .15s ease;}",
+        ".preset-pill:hover{background:rgba(229,169,59,.18);}",
+        ".composer-row{display:flex;align-items:center;gap:8px;padding:4px 5px 4px 14px;border-radius:999px;background:var(--input-bg);border:1px solid var(--line-strong);}",
+        ".composer-row:focus-within{border-color:var(--accent-bright);box-shadow:0 0 0 3px rgba(246,206,123,.12);}",
+        ".composer-row .input{border:0;background:transparent;padding:7px 4px;box-shadow:none;}",
+        ".composer-row .input:focus{box-shadow:none;}",
+        ".send-orb{width:38px;height:38px;border-radius:50%;border:0;background:transparent;color:var(--accent-bright);cursor:pointer;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;transition:background .15s ease,transform .15s ease;}",
+        ".send-orb:hover{background:rgba(229,169,59,.16);transform:translateY(-1px);}",
+    ]);
+}
+
+@intent("Emit $5,000 Vault transparent showcase, Revolut P2P Send box, Gift $10, Agent Mode, and footer styles")
+fn styles_vault_and_agent() -> Str {
+    return join_chunks([
+        ".vault-showcase{position:relative;overflow:hidden;border-radius:24px;padding:28px 32px;margin-bottom:22px;background:radial-gradient(circle at 76% 50%,rgba(246,206,123,.18) 0%,rgba(229,169,59,.05) 38%,transparent 62%),linear-gradient(135deg,#241A13 0%,#1A120D 100%);border:1px solid var(--gold-line);box-shadow:0 24px 56px rgba(0,0,0,.52);display:grid;grid-template-columns:1.1fr .9fr;gap:24px;align-items:center;}",
+        ".vault-kicker{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;background:rgba(246,206,123,.13);border:1px solid var(--gold-line);color:var(--accent-bright);font-size:11.5px;font-weight:700;letter-spacing:.06em;margin-bottom:12px;}",
+        ".vault-fig-row{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;}",
+        ".vault-amount{font-family:var(--font-serif);font-variant-numeric:tabular-nums;font-size:clamp(2.5rem,5vw,3.75rem);font-weight:700;color:var(--accent-bright);line-height:1;}",
+        ".vault-unit{font-size:16px;color:var(--ink-2);font-weight:500;}",
+        ".vault-copy{margin:12px 0 18px;font-size:15px;color:var(--ink-2);max-width:46ch;}",
+        ".prog-wrap{margin-bottom:18px;}",
+        ".prog-head{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--ink-2);margin-bottom:7px;font-variant-numeric:tabular-nums;}",
+        ".prog-track{height:8px;border-radius:999px;background:rgba(255,248,238,.09);overflow:hidden;border:1px solid rgba(255,248,238,.06);}",
+        ".prog-fill{height:100%;border-radius:999px;background:var(--accent-grad);min-width:6px;transition:width .35s ease;}",
+        ".vault-actions{display:flex;align-items:center;gap:16px;flex-wrap:wrap;}",
+        ".basescan-link{font-size:13.5px;font-weight:600;color:var(--accent-bright);border-bottom:1px solid rgba(246,206,123,.35);padding-bottom:2px;}",
+        ".basescan-link:hover{color:var(--ink);border-color:var(--ink);}",
+        ".vault-art-stage{position:relative;display:flex;align-items:center;justify-content:center;padding:6px 0;}",
+        ".vault-art-stage::before{content:'';position:absolute;width:300px;height:240px;border-radius:50%;background:radial-gradient(circle,rgba(246,206,123,.24) 0%,rgba(229,169,59,.08) 50%,transparent 72%);pointer-events:none;}",
+        ".vault-art-img{position:relative;z-index:1;width:100%;max-width:360px;height:auto;object-fit:contain;filter:drop-shadow(0 16px 32px rgba(0,0,0,.55));}",
+        ".vault-status{margin-top:16px;padding:12px 16px;border-radius:14px;font-size:13.8px;line-height:1.45;background:var(--surface-2);border:1px solid var(--line-strong);color:var(--ink-2);}",
+        ".vault-status.is-locked{background:rgba(248,113,113,.1);border-color:var(--err-line);color:#FECACA;}",
+        ".vault-status.is-unlocked{background:var(--ok-tint);border-color:var(--ok-line);color:#A7F3D0;}",
+        ".grid-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;}",
+        ".field{display:flex;flex-direction:column;gap:6px;margin-bottom:12px;}",
+        ".field label{font-size:12.5px;font-weight:600;color:var(--ink-2);}",
+        ".field-row-2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}",
+        ".p2p-amt-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-radius:16px;background:var(--input-bg);border:1px solid var(--line-strong);margin-bottom:12px;transition:border-color .15s ease,box-shadow .15s ease;}",
+        ".p2p-amt-box:focus-within{border-color:var(--accent-bright);box-shadow:0 0 0 3px rgba(246,206,123,.14);}",
+        ".p2p-amt-left{display:flex;align-items:baseline;gap:8px;min-width:0;}",
+        ".p2p-dollar{font-family:var(--font-sans);font-size:24px;font-weight:700;color:var(--accent-bright);line-height:1;}",
+        ".p2p-amt-input{width:104px;border:0;background:transparent;font-family:var(--font-sans);font-variant-numeric:tabular-nums;font-size:24px;font-weight:700;color:var(--accent-bright);padding:0;outline:none;}",
+        ".p2p-amt-hint{font-size:12.5px;color:var(--ink-3);white-space:nowrap;}",
+        ".p2p-target-tag{font-size:12.5px;color:var(--ink-2);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:44%;}",
+        ".p2p-target-tag strong{color:var(--ink);font-weight:600;}",
+        ".invite-box{padding:15px 16px;border-radius:16px;background:rgba(19,14,11,.62);border:1px solid var(--line);color:var(--ink-2);font-size:14px;text-align:center;margin-bottom:12px;}",
+        ".invite-url{margin-top:10px;padding:10px 13px;border-radius:12px;background:var(--input-bg);border:1px solid var(--gold-line);font-family:var(--font-mono);font-size:12.5px;color:var(--accent-bright);word-break:break-all;}",
+        ".tricks-head{margin:18px 0 10px;font-size:14px;font-weight:700;color:var(--ink);}",
+        ".tricks-list{display:flex;flex-direction:column;gap:8px;max-height:190px;overflow-y:auto;}",
+        ".trick-row{display:flex;align-items:center;gap:9px;padding:9px 12px;border-radius:12px;background:rgba(19,14,11,.55);border:1px solid var(--line);font-size:13px;color:var(--ink-2);}",
+        ".trick-ico{color:var(--accent-bright);opacity:.85;display:inline-flex;align-items:center;flex-shrink:0;}",
+        ".agent-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:20px;}",
+        ".agent-stat{padding:16px;border-radius:16px;background:var(--surface);border:1px solid var(--line);}",
+        ".agent-stat-lbl{font-size:12px;color:var(--ink-2);margin-bottom:4px;}",
+        ".agent-stat-val{font-family:var(--font-mono);font-size:21px;font-weight:700;color:var(--ink);}",
+        ".agent-stat-val.is-ok{color:var(--ok);}.agent-stat-val.is-err{color:var(--err);}",
+        ".badge{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:var(--surface-2);border:1px solid var(--line-strong);color:var(--ink-2);}",
+        ".badge.accent{background:var(--accent-tint);border-color:var(--accent-line);color:var(--accent-bright);}",
+        ".badge.ok{background:var(--ok-tint);border-color:var(--ok-line);color:var(--ok);}",
+        ".badge.err{background:var(--err-tint);border-color:var(--err-line);color:var(--err);}",
+        ".code-block{margin:12px 0 0;padding:14px 16px;border-radius:14px;background:var(--code-bg);border:1px solid var(--line);font-family:var(--font-mono);font-size:12.5px;line-height:1.55;overflow-x:auto;color:var(--ink);max-width:100%;}",
+        ".proof-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}",
+        ".proof-list li{padding:9px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--line);font-size:13px;color:var(--ink-2);}",
+        ".proof-list strong{color:var(--accent-bright);font-family:var(--font-mono);font-size:12.5px;}",
+        ".chip-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;}",
+        ".site-footer{border-top:1px solid var(--line);padding:20px 0 32px;color:var(--ink-3);font-size:13px;}",
+        ".footer-inner{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;}",
+        ".footer-links{display:flex;align-items:center;gap:14px;flex-wrap:wrap;}",
+        ".footer-mode-btn{border:0;background:transparent;color:var(--ink-2);font-size:13px;font-weight:600;cursor:pointer;padding:0;transition:color .15s ease;}",
+        ".footer-mode-btn:hover{color:var(--accent-bright);}",
+    ]);
+}
+
+@intent("Combine extra Option C page, boutique, chippy chat, vault, P2P, and Agent Mode CSS bundles")
+pub fn styles_extra_css() -> Str {
+    return join_chunks([
+        styles_cards_and_activity(),
+        styles_boutique_and_chippy(),
+        styles_vault_and_agent(),
+    ]);
+}
+
+test "styles_extra_css renders Boutique vignette, Chippy cream bubbles, Vault halo, P2P amount box, and Agent mode" {
+    let css = styles_extra_css();
+    assert(css.contains(".boutique-grid"));
+    assert(css.contains(".boutique-media::after"));
+    assert(css.contains(".chippy-card"));
+    assert(css.contains(".refund-receipt-card"));
+    assert(css.contains(".vault-showcase"));
+    assert(css.contains(".p2p-amt-box"));
+    assert(css.contains(".agent-metrics"));
+}

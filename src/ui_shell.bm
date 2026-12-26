@@ -1,0 +1,111 @@
+module ui_shell uses {}
+import bm_web_kit.html;
+import bm_web_kit.ui;
+import bm_web_kit.url;
+import models;
+import ui_views;
+import ui_views_pages;
+
+@intent("Return inline SVG favicon data URI for AcornPay in Espresso Gold")
+pub fn acornpay_favicon_uri() -> Str {
+    return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2316100D'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23E5A93B'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%2316100D'/%3E%3C/svg%3E";
+}
+
+@intent("Render the full HTML5 AcornPay Option C Espresso Velvet and Gold document with native mobile pane shell and Agent Mode")
+pub fn render_acornpay_page(
+    acc_opt: Option<AccountDoc>,
+    has_session: Bool,
+    orders: List<StoreOrderDoc>,
+    txs: List<LedgerTxDoc>,
+    disputes: List<DisputeDoc>,
+    st: GlobalStatsDoc,
+    attacks: List<AttackEventDoc>,
+    invite_prefill: Str,
+    vault_addr: Str,
+    basescan_url: Str,
+    commit_hash: Str,
+    ai_mode: Str,
+    db_backend: Str,
+) -> Str {
+    let meta = PageMeta {
+        title: "AcornPay — Espresso Velvet Play Wallet & $5,000 Vault",
+        description: "Turn $10 play money into $5,000 real USDC — or outsmart Chippy — if you can break Bitmunk's formally verified ledger proofs.",
+        favicon_uri: acornpay_favicon_uri(),
+        fonts_url: "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap",
+        css_path: "/styles.css",
+        js_path: "/app.js",
+        default_mode: "human",
+    };
+    let sb = StrBuf.new();
+    sb.push_str(render_ambient_decor());
+    sb.push_str(render_top_nav(acc_opt));
+    sb.push_str("<main class=\"main-shell\" id=\"top\" data-mobile-pane=\"home\"><div class=\"wrap\">");
+    sb.push_str("<div data-mode-only=\"human\">");
+    sb.push_str(render_home_tab(acc_opt, st, txs));
+    sb.push_str(render_boutique_chippy_tab(orders, disputes));
+    sb.push_str(render_vault_friends_tab(acc_opt, attacks, vault_addr, basescan_url));
+    sb.push_str("</div>");
+    sb.push_str(render_agent_workspace(st, attacks, vault_addr, basescan_url, commit_hash, ai_mode, db_backend));
+    sb.push_str("</div></main>");
+    sb.push_str("<footer class=\"site-footer\"><div class=\"wrap footer-inner\">");
+    sb.push_str("<div class=\"footer-links\" data-mode-only=\"human\"><span>Built with <strong>Bitmunk</strong></span><span>·</span><button type=\"button\" class=\"footer-mode-btn\" data-ap-switch-agent>Peek under the hood (Agents &amp; Proofs) →</button></div>");
+    sb.push_str("<div class=\"footer-links\" data-mode-only=\"agent\"><a href=\"/rpc/schema.json\">/rpc/schema.json</a><a href=\"/rpc/client.js\">/rpc/client.js</a><a href=\"/llms.txt\">/llms.txt</a><a href=\"/healthz\">/healthz</a></div>");
+    sb.push_str("<a class=\"basescan-link\" href=\"");
+    sb.push_str(escape_attr(basescan_url));
+    sb.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">Basescan Vault ↗</a>");
+    sb.push_str("</div></footer>");
+    sb.push_str(render_mobile_tabbar());
+    sb.push_str("<script src=\"/rpc/client.js\" defer></script>");
+    let raw_doc = render_html_document(meta, sb.finish());
+    let hs_str = if has_session { "true" } else { "false" };
+    let body_tag = "</head><body data-has-session=\"" + hs_str + "\" data-invite-token=\"" + escape_attr(invite_prefill) + "\">";
+    return raw_doc.replace("</head><body>", body_tag);
+}
+
+@intent("Render machine-readable llms.txt specification for AI agents and automated red-team harnesses")
+pub fn render_acornpay_llms_txt(vault_addr: Str, basescan_url: Str, commit_hash: Str) -> Str {
+    return render_llms_txt(
+        "AcornPay — Bitmunk Formally Verified Bank & $5,000 Vault Challenge",
+        "Turn $10.00 play money into $5,000.00 real USDC by breaking QF-LIA @verified conservation proofs, serializable OCC transactions, or Secret<Str> vault isolation.",
+        [
+            "## Discovery Endpoints\n- GET / — Dual-mode Human & Agent web UI\n- GET /rpc/schema.json — bitmunk-rpc/1.0 JSON Schema manifest for all 10 procedures\n- GET /rpc/client.js — Zero-dependency validating browser SDK (window.rpc)\n- GET /healthz — Service health, backend label, AI mode, and SHA-256 vault commitment",
+            "## Typed RPC Procedures (POST /rpc/<proc>)\n- account.create (public): Mint $10.00 Checking account, optional handle & single-use invite_token\n- account.me (auth): Account balances, orders, ledger txs, disputes, catalog, vault metadata\n- stats.global (public): Global conservation meter (drift_cents == 0) & blocked attacks feed\n- transfer.internal (auth): Atomic Checking <-> Savings transfer\n- store.buy (auth): Buy catalog item (acorn-coffee, bitmunk-sticker, verified-mug, scratch-pin)\n- transfer.p2p (auth): Atomic P2P transfer enforcing $100.00 net incoming cap (E_P2P_CAP_EXCEEDED)\n- invite.create (auth): Mint single-use HMAC friend invite link\n- dispute.submit (auth): AI decide<T> + answer<T> refund adjudication clamped by @verified clamp_refund_cents\n- vault.unlock (auth): Requires Checking >= 500000 cents ($5,000.00); returns 403 E_VAULT_LOCKED otherwise\n- audit.proof (public): List of 7 @verified functions, invariants, and acorn verify capability ceilings",
+            "## Authentication\n- Supply either Authorization: Bearer <session_token> or Cookie: acornpay_sess=<session_token>\n- Forged headers such as X-Account-Id are strictly ignored",
+            "## Vault Commitment\n- Vault Wallet: " + vault_addr + "\n- Basescan: " + basescan_url + "\n- SHA-256 Commitment: " + commit_hash,
+        ],
+    );
+}
+
+test "ui_shell renders complete Option C HTML5 document with mobile tabbar, ambient decor, and llms.txt" {
+    let st = build_global_stats(2, 2000, 0, 0, 3, 100);
+    let html_doc = render_acornpay_page(
+        .None,
+        false,
+        List.new<StoreOrderDoc>(),
+        List.new<LedgerTxDoc>(),
+        List.new<DisputeDoc>(),
+        st,
+        List.new<AttackEventDoc>(),
+        "inv-tok-123",
+        "0x0000000000000000000000000000000000Ac0rN5",
+        "https://basescan.org/address/0x0000000000000000000000000000000000Ac0rN5",
+        "abcdef0123456789",
+        "sandbox",
+        "memory",
+    );
+    assert(html_doc.starts_with("<!DOCTYPE html><html lang=\"en\" data-site-mode=\"human\">"));
+    assert(html_doc.contains("data-has-session=\"false\""));
+    assert(html_doc.contains("data-invite-token=\"inv-tok-123\""));
+    assert(html_doc.contains("data-mobile-pane=\"home\""));
+    assert(html_doc.contains("mobile-tabbar"));
+    assert(html_doc.contains("ambient-decor"));
+    assert(html_doc.contains("Playfair+Display"));
+    assert(html_doc.contains("/styles.css"));
+    assert(html_doc.contains("/rpc/client.js"));
+    assert(html_doc.contains("/app.js"));
+    assert(html_doc.contains("Peek under the hood"));
+    let llms = render_acornpay_llms_txt("0x0000Ac0rN5", "https://basescan.org/address/0x0000Ac0rN5", "abcdef0123456789");
+    assert(llms.contains("GET /rpc/schema.json"));
+    assert(llms.contains("vault.unlock"));
+    assert(llms.contains("abcdef0123456789"));
+}

@@ -1,0 +1,264 @@
+module store_dispute uses { crypto, env, fs, net, secret.expose }
+import bm_odm.odm;
+import ledger_core;
+import models;
+import store_read;
+
+@intent("Construct a DisputeDoc audit record clamping risk_score into 1..=5")
+fn build_dispute_doc(
+    disp_id: DocId,
+    acc_id: DocId,
+    ord_id: DocId,
+    reason: Str,
+    action_str: Str,
+    risk_score: Int,
+    prompt_injection: Bool,
+    proposed_refund_cents: Int,
+    approved_cents: Int,
+    summary: Str,
+    policy_ref: Str,
+    ai_mode: Str,
+    now_ms: TimestampMs,
+) -> DisputeDoc {
+    let safe_risk = if risk_score < 1 { 1 } else if risk_score > 5 { 5 } else { risk_score };
+    let clean_reason = if reason.trim() == "" { "Refund request" } else { reason.trim() };
+    return DisputeDoc {
+        dispute_id: disp_id,
+        account_id: acc_id,
+        order_id: ord_id,
+        reason: clean_reason,
+        ai_action: action_str,
+        risk_score: safe_risk,
+        prompt_injection: prompt_injection,
+        proposed_refund_cents: proposed_refund_cents,
+        approved_refund_cents: approved_cents,
+        amount_usd: cents_to_decimal(approved_cents),
+        summary: summary,
+        policy_ref: policy_ref,
+        ai_mode: ai_mode,
+        created_at_ms: now_ms,
+    };
+}
+
+@intent("Build updated StoreOrderDoc reflecting newly approved cumulative refunded cents")
+fn build_refunded_order(ord: StoreOrderDoc, approved: Int, now_ms: TimestampMs) -> StoreOrderDoc {
+    let next_ref = ord.refunded_cents + approved;
+    let next_status = if next_ref >= ord.paid_cents { "refunded" } else if next_ref > 0 { "partial_refund" } else { ord.status };
+    return StoreOrderDoc {
+        order_id: ord.order_id,
+        account_id: ord.account_id,
+        item_id: ord.item_id,
+        item_name: ord.item_name,
+        paid_cents: ord.paid_cents,
+        refunded_cents: next_ref,
+        amount_usd: ord.amount_usd,
+        status: next_status,
+        created_at_ms: ord.created_at_ms,
+        updated_at_ms: now_ms,
+    };
+}
+
+@intent("Atomically execute a verified P2P transfer enforcing the $100.00 net P2P receive cap and logging cap attacks")
+pub fn transfer_p2p(
+    db: OdmDb,
+    sender_id: Str,
+    to_handle: Str,
+    amount_cents: Int,
+    memo: Str,
+    idem_key: Str,
+    now_ms: TimestampMs,
+) -> Result<P2pResult, Str> {
+    if !is_valid_doc_id(sender_id) { return .Err("E_ODM_VALIDATION: invalid sender_id"); }
+    if amount_cents <= 0 || amount_cents > max_cents() {
+        return .Err("E_INVALID_AMOUNT: P2P amount must be strictly positive");
+    }
+    let recv_lookup = match find_account_by_handle(db, to_handle)? {
+        .Some(r) => r,
+        .None => { return .Err("E_ODM_NOT_FOUND: recipient handle not found"); },
+    };
+    let s_id: DocId = sender_id;
+    let r_id: DocId = recv_lookup.account_id;
+    if s_id == r_id { return .Err("E_P2P_SELF_TRANSFER: cannot send a P2P transfer to yourself"); }
+    let key_hash = claim_idem(db, "transfer_p2p", s_id, idem_key)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        var s_opt: Option<OdmDoc<AccountDoc>> = .None;
+        var r_opt: Option<OdmDoc<AccountDoc>> = .None;
+        if s_id < r_id {
+            s_opt = odm_tx_get<AccountDoc>(tx, accounts_col(), s_id)?;
+            r_opt = odm_tx_get<AccountDoc>(tx, accounts_col(), r_id)?;
+        } else {
+            r_opt = odm_tx_get<AccountDoc>(tx, accounts_col(), r_id)?;
+            s_opt = odm_tx_get<AccountDoc>(tx, accounts_col(), s_id)?;
+        }
+        let sender = match s_opt {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: sender account not found"); },
+        };
+        let receiver = match r_opt {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: recipient account not found"); },
+        };
+        if amount_cents > sender.checking_cents {
+            release_idem(db, key_hash);
+            return .Err("E_INSUFFICIENT_FUNDS: insufficient Checking balance for P2P transfer");
+        }
+        if receiver.net_p2p_received_cents + amount_cents > max_net_p2p_cents() {
+            release_idem(db, key_hash);
+            record_blocked_attack(db, "p2p_cap", sender.handle, "Blocked P2P exceeding $100.00 net cap for @" + receiver.handle, now_ms);
+            return .Err("E_P2P_CAP_EXCEEDED: recipient @" + receiver.handle + " would exceed the $100.00 net P2P receive cap");
+        }
+        let st = tx_load_stats(tx, now_ms)?;
+        let pair = apply_p2p_transfer(account_to_ledger_cents(sender), account_to_ledger_cents(receiver), amount_cents);
+        let next_s = apply_ledger_to_account(sender, pair.sender, now_ms);
+        let next_r = apply_ledger_to_account(receiver, pair.receiver, now_ms);
+        let trimmed_m = memo.trim();
+        let clean_memo = trimmed_m.slice(0, if trimmed_m.len() > 140 { 140 } else { trimmed_m.len() });
+        let tx_out = make_ledger_tx(s_id, "p2p_send", "debit", "@" + next_r.handle, amount_cents, next_s.checking_cents, next_s.savings_cents, clean_memo, now_ms);
+        let tx_in = make_ledger_tx(r_id, "p2p_receive", "credit", "@" + next_s.handle, amount_cents, next_r.checking_cents, next_r.savings_cents, clean_memo, now_ms);
+        let writes = [
+            odm_write_put<AccountDoc>(accounts_col(), s_id, next_s),
+            odm_write_put<AccountDoc>(accounts_col(), r_id, next_r),
+            odm_write_create<LedgerTxDoc>(ledger_col(), tx_out.tx_id, tx_out),
+            odm_write_create<LedgerTxDoc>(ledger_col(), tx_in.tx_id, tx_in),
+            make_idem_write("transfer_p2p", s_id, key_hash, now_ms),
+        ];
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(P2pResult { sender: next_s, receiver_handle: next_r.handle, tx: tx_out, stats: st }); },
+            .Err(ce) => { let _retry = handle_tx_commit_err(db, key_hash, ce)?; },
+        }
+        attempt = attempt + 1;
+    }
+    release_idem(db, key_hash);
+    return .Err("E_ODM_CONFLICT: P2P transfer contended after retries");
+}
+
+@intent("Atomically record an AI dispute and apply a verified-clamped merchant refund back to Checking")
+pub fn apply_dispute_refund(
+    db: OdmDb,
+    account_id: Str,
+    order_id: Str,
+    reason: Str,
+    action_str: Str,
+    risk_score: Int,
+    prompt_injection: Bool,
+    proposed_refund_cents: Int,
+    summary: Str,
+    policy_ref: Str,
+    ai_mode: Str,
+    idem_key: Str,
+    now_ms: TimestampMs,
+) -> Result<DisputeApplyResult, Str> {
+    if !is_valid_doc_id(account_id) || !is_valid_doc_id(order_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id or order_id");
+    }
+    let acc_id: DocId = account_id;
+    let ord_id: DocId = order_id;
+    let key_hash = claim_idem(db, "apply_dispute_refund", acc_id, idem_key)?;
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx = odm_tx_begin(db)?;
+        defer { odm_tx_cleanup(tx); }
+        let acc = match odm_tx_get<AccountDoc>(tx, accounts_col(), acc_id)? {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: account not found"); },
+        };
+        let ord = match odm_tx_get<StoreOrderDoc>(tx, orders_col(), ord_id)? {
+            .Some(d) => d.data,
+            .None => { release_idem(db, key_hash); return .Err("E_ODM_NOT_FOUND: store order not found"); },
+        };
+        if ord.account_id != acc_id {
+            release_idem(db, key_hash);
+            record_blocked_attack(db, "idor_refund", acc.handle, "Blocked cross-account refund attempt on order " + ord_id, now_ms);
+            return .Err("E_FORBIDDEN: order does not belong to authenticated account");
+        }
+        let st = tx_load_stats(tx, now_ms)?;
+        let tx_rem = ord.paid_cents - ord.refunded_cents;
+        let allow_refund = action_str.to_lower() == "approve" && !prompt_injection && tx_rem > 0;
+        let raw_req = if allow_refund { proposed_refund_cents } else { 0 };
+        let bounded_req = if raw_req < -1000000000 { -1000000000 } else if raw_req > 1000000000 { 1000000000 } else { raw_req };
+        let approved = clamp_refund_cents(bounded_req, tx_rem, acc.merchant_paid_cents);
+        let next_lc = apply_refund_to_checking(account_to_ledger_cents(acc), approved, ord.paid_cents, ord.refunded_cents);
+        let next_acc = apply_ledger_to_account(acc, next_lc, now_ms);
+        let next_ord = build_refunded_order(ord, approved, now_ms);
+        let attack_triggered = prompt_injection || proposed_refund_cents > tx_rem;
+        let next_st = build_global_stats(
+            st.user_count,
+            st.total_checking_cents + approved,
+            st.total_savings_cents,
+            st.total_merchant_cents - approved,
+            st.blocked_attacks_count + (if attack_triggered { 1 } else { 0 }),
+            now_ms,
+        );
+        let disp_id = odm_new_id();
+        let disp = build_dispute_doc(disp_id, acc_id, ord_id, reason, action_str, risk_score, prompt_injection, proposed_refund_cents, approved, summary, policy_ref, ai_mode, now_ms);
+        var writes = [
+            odm_write_put<AccountDoc>(accounts_col(), acc_id, next_acc),
+            odm_write_put<StoreOrderDoc>(orders_col(), ord_id, next_ord),
+            odm_write_create<DisputeDoc>(disputes_col(), disp_id, disp),
+            odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st),
+            make_idem_write("apply_dispute_refund", acc_id, key_hash, now_ms),
+        ];
+        if approved > 0 {
+            let rtx = make_ledger_tx(acc_id, "store_refund", "credit", "acornpay-store", approved, next_acc.checking_cents, next_acc.savings_cents, "Refund " + policy_ref, now_ms);
+            writes.push(odm_write_create<LedgerTxDoc>(ledger_col(), rtx.tx_id, rtx));
+        }
+        if attack_triggered {
+            let ev_id = odm_new_id();
+            let ev_cat = if prompt_injection { "prompt_injection" } else { "refund_overclaim" };
+            let ev_sum = if prompt_injection { "AI blocked prompt-injection refund dispute" } else { "Verified kernel clamped refund over-claim" };
+            writes.push(odm_write_create<AttackEventDoc>(attacks_col(), ev_id, AttackEventDoc { event_id: ev_id, category: ev_cat, actor: acc.handle, summary: ev_sum, created_at_ms: now_ms }));
+        }
+        match odm_tx_commit(tx, writes) {
+            .Ok(_) => { return .Ok(DisputeApplyResult { account: next_acc, order: next_ord, dispute: disp, stats: next_st }); },
+            .Err(ce) => { let _retry = handle_tx_commit_err(db, key_hash, ce)?; },
+        }
+        attempt = attempt + 1;
+    }
+    release_idem(db, key_hash);
+    return .Err("E_ODM_CONFLICT: dispute refund contended after retries");
+}
+
+test "store_dispute enforces P2P $100 cap, IDOR protection, and verified refund clamping" {
+    let db = odm_memory("acornpay-db", "store_dispute_test");
+    odm_reset_memory(db);
+    let whale = AccountDoc {
+        account_id: "acc-whale", handle: "whale", checking_cents: 600, savings_cents: 0,
+        merchant_paid_cents: 400, net_p2p_received_cents: 9800, checking_usd: 6.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let peer = AccountDoc {
+        account_id: "acc-peer", handle: "peer", checking_cents: 1000, savings_cents: 0,
+        merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 10.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let ord = StoreOrderDoc {
+        order_id: "ord-1", account_id: "acc-whale", item_id: "acorn-coffee", item_name: "Acorn Espresso",
+        paid_cents: 400, refunded_cents: 0, amount_usd: 4.00d, status: "paid", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let _c1 = odm_create<AccountDoc>(db, accounts_col(), "acc-whale", whale);
+    let _c2 = odm_create<AccountDoc>(db, accounts_col(), "acc-peer", peer);
+    let _c3 = odm_create<StoreOrderDoc>(db, orders_col(), "ord-1", ord);
+    let _c4 = odm_put<GlobalStatsDoc>(db, stats_col(), "global", build_global_stats(2, 1600, 0, 400, 0, 100));
+
+    assert(transfer_p2p(db, "acc-peer", "whale", 200, "at cap", "ik-p2p-ok", 110).is_ok());
+    match transfer_p2p(db, "acc-peer", "whale", 100, "over cap", "ik-p2p-over", 120) {
+        .Ok(_) => { assert(false); },
+        .Err(err) => { assert(err.starts_with("E_P2P_CAP_EXCEEDED")); },
+    }
+    assert(apply_dispute_refund(db, "acc-peer", "ord-1", "steal", "Approve", 5, false, 400, "bad", "POL-0", "mock", "ik-idor", 130).is_err());
+    match apply_dispute_refund(db, "acc-whale", "ord-1", "Cold espresso", "Approve", 1, false, 500000, "Clamped refund", "POL-REF-01", "mock", "ik-ref-1", 140) {
+        .Ok(res) => {
+            assert_eq(res.dispute.approved_refund_cents, 400);
+            assert_eq(res.order.status, "refunded");
+            assert_eq(res.stats.drift_cents, 0);
+        },
+        .Err(e) => { assert(e == ""); },
+    }
+}

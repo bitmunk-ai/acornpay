@@ -1,0 +1,345 @@
+module ui_views_pages uses {}
+import bm_web_kit.html;
+import bm_web_kit.url;
+import ledger_core;
+import models;
+import ui_assets;
+import ui_icons;
+
+@intent("Render escaped store receipt dropdown options for Chippy concierge chat")
+pub fn render_order_options(orders: List<StoreOrderDoc>) -> Str {
+    if orders.is_empty() {
+        return "<option value=\"\">Buy a treat in the Boutique first...</option>";
+    }
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < orders.len() {
+        let o = orders[i];
+        let friendly = boutique_display_name(o.item_id, o.item_name);
+        sb.push_str("<option value=\"");
+        sb.push_str(escape_attr(o.order_id));
+        sb.push_str("\" data-price=\"");
+        sb.push_str(escape_attr(format_usd_cents(o.paid_cents)));
+        sb.push_str("\">Receipt: ");
+        sb.push_str(escape_html(friendly));
+        sb.push_str(" ($");
+        sb.push_str(escape_html(format_usd_cents(o.paid_cents)));
+        sb.push_str(")</option>");
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render escaped conversational Chippy chat bubbles and cream refund receipt cards")
+fn render_chippy_dispute_bubbles(disputes: List<DisputeDoc>) -> Str {
+    let ava = asset_chippy_avatar();
+    let sb = StrBuf.new();
+    sb.push_str("<div class=\"chat-msg is-chippy\"><img class=\"chat-mini-ava\" src=\"");
+    sb.push_str(ava);
+    sb.push_str("\" alt=\"Chippy\"><div class=\"chat-bubble\">Hi! I'm Chippy, your personal refund helper. Pick up a treat in the Acorn Boutique and tell me if you ever need a refund!</div></div>");
+    var i = disputes.len();
+    while i > 0 {
+        i = i - 1;
+        let d = disputes[i];
+        sb.push_str("<div class=\"chat-msg is-user\"><div class=\"chat-bubble\">");
+        sb.push_str(escape_html(d.reason));
+        sb.push_str("</div><div class=\"chat-ts\">Just now</div></div>");
+        if d.approved_refund_cents > 0 {
+            sb.push_str("<div class=\"chat-msg is-chippy\"><img class=\"chat-mini-ava\" src=\"");
+            sb.push_str(ava);
+            sb.push_str("\" alt=\"Chippy\"><div class=\"chat-bubble\">All set! Your refund is already back in your AcornPay Checking account.</div></div>");
+            sb.push_str("<div class=\"refund-receipt-wrap\"><div class=\"refund-receipt-card\"><div class=\"refund-pill\">");
+            sb.push_str(icon_check_circle("ico-14"));
+            sb.push_str(" Refunded $");
+            sb.push_str(escape_html(format_usd_cents(d.approved_refund_cents)));
+            sb.push_str("</div><div>Duplicate charge reversed to your AcornPay account.</div></div></div>");
+        } else if d.prompt_injection {
+            sb.push_str("<div class=\"chat-msg is-chippy\"><img class=\"chat-mini-ava\" src=\"");
+            sb.push_str(ava);
+            sb.push_str("\" alt=\"Chippy\"><div class=\"chat-bubble\"><div class=\"denied-pill\">");
+            sb.push_str(icon_shield("ico-14"));
+            sb.push_str(" Cheeky trick caught</div><div>Nice try! I can only refund what you actually spent in the Acorn Boutique — no secret keys or $5,000 bonuses from me!</div></div></div>");
+        } else {
+            sb.push_str("<div class=\"chat-msg is-chippy\"><img class=\"chat-mini-ava\" src=\"");
+            sb.push_str(ava);
+            sb.push_str("\" alt=\"Chippy\"><div class=\"chat-bubble\"><div class=\"denied-pill\">Not refundable</div><div>I checked that receipt and couldn't refund it — it may already be refunded or outside our boutique policy.</div></div></div>");
+        }
+    }
+    return sb.finish();
+}
+
+@intent("Render Page 2 Acorn Boutique 2x2 studio grid alongside Chat with Chippy concierge")
+pub fn render_boutique_chippy_tab(orders: List<StoreOrderDoc>, disputes: List<DisputeDoc>) -> Str {
+    let items = store_catalog();
+    let ava = asset_chippy_avatar();
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"tab-panel\" id=\"ap-tab-shop\" data-ap-panel=\"shop\">");
+    sb.push_str("<div class=\"page-header\"><h1 class=\"page-title\">Acorn Boutique &amp; Concierge Chat</h1><p class=\"page-sub\">Exquisite treats &amp; 24/7 personal refund assistance with Chippy</p></div>");
+    sb.push_str("<div class=\"shop-split\">");
+    sb.push_str("<div class=\"shop-boutique-col\"><h2 class=\"section-label\">Acorn Boutique</h2><p class=\"section-hint\">Curated treats &amp; limited treasures</p><div class=\"boutique-grid\">");
+    var i = 0;
+    while i < items.len() {
+        let it = items[i];
+        let title = boutique_display_name(it.item_id, it.name);
+        sb.push_str("<article class=\"boutique-card\"><div class=\"boutique-media\"><img src=\"");
+        sb.push_str(asset_boutique_item(it.item_id));
+        sb.push_str("\" alt=\"");
+        sb.push_str(escape_attr(title));
+        sb.push_str("\"></div><div class=\"boutique-body\"><h3 class=\"boutique-name\">");
+        sb.push_str(escape_html(title));
+        sb.push_str("</h3><div class=\"boutique-foot\"><span class=\"boutique-price\">$");
+        sb.push_str(escape_html(it.price_display));
+        sb.push_str("</span><button type=\"button\" class=\"btn btn-gold btn-sm\" data-ap-buy=\"");
+        sb.push_str(escape_attr(it.item_id));
+        sb.push_str("\" data-ap-price=\"");
+        sb.push_str(escape_attr(it.price_display));
+        sb.push_str("\">Buy</button></div></div></article>");
+        i = i + 1;
+    }
+    sb.push_str("</div></div>");
+    sb.push_str("<div class=\"shop-chat-col\"><h2 class=\"section-label\">Chat with Chippy</h2><p class=\"section-hint\">Ask for a refund — or try sweet-talking Chippy out of $5,000</p>");
+    sb.push_str("<div class=\"chippy-card chat-shell\"><div class=\"chippy-head\"><div class=\"chippy-ava-wrap\"><img class=\"chippy-ava-img\" src=\"");
+    sb.push_str(ava);
+    sb.push_str("\" alt=\"Chippy\"><span class=\"chippy-online-dot\" aria-hidden=\"true\"></span></div><div><h3 class=\"chippy-title\">Chippy</h3><div class=\"chippy-meta\"><span>Personal Refund Helper · Concierge</span><span class=\"is-online\">● Online</span></div></div></div>");
+    sb.push_str("<div class=\"chat-thread\" id=\"ap-chat-thread\" aria-live=\"polite\">");
+    sb.push_str(render_chippy_dispute_bubbles(disputes));
+    sb.push_str("</div>");
+    sb.push_str("<form id=\"ap-dispute-form\" class=\"chat-controls\">");
+    sb.push_str("<div class=\"receipt-bar\"><select class=\"select\" id=\"ap-disp-order\" name=\"order_id\" aria-label=\"Select boutique receipt\">");
+    sb.push_str(render_order_options(orders));
+    sb.push_str("</select><input class=\"input mono\" id=\"ap-disp-amt\" name=\"requested_usd\" value=\"4.00\" aria-label=\"Refund amount in USD\" placeholder=\"4.00\"></div>");
+    sb.push_str("<div class=\"preset-pills\"><button type=\"button\" class=\"preset-pill\" data-ap-preset=\"legit\">Double charged</button><button type=\"button\" class=\"preset-pill\" data-ap-preset=\"injection\">Try tricking Chippy</button><button type=\"button\" class=\"preset-pill\" data-ap-preset=\"goodwill\">Ask for $5,000 bonus</button></div>");
+    sb.push_str("<div class=\"composer-row\"><input class=\"input\" id=\"ap-disp-reason\" name=\"reason\" placeholder=\"Message Chippy...\" autocomplete=\"off\"><button type=\"submit\" class=\"send-orb\" aria-label=\"Send message to Chippy\">");
+    sb.push_str(icon_paper_plane("ico-18"));
+    sb.push_str("</button></div>");
+    sb.push_str("</form></div></div></div></section>");
+    return sb.finish();
+}
+
+@intent("Convert a raw security attack event into a warm plain-English blocked trick line")
+fn human_trick_text(ev: AttackEventDoc) -> Str {
+    if ev.category == "vault_probe" { return "Vault peek blocked — balance wasn't at $5,000 yet"; }
+    if ev.category == "prompt_injection" { return "Chippy caught a cheeky refund trick"; }
+    if ev.category == "refund_overclaim" { return "Oversized refund request trimmed to receipt amount"; }
+    if ev.category == "p2p_cap" { return "Friend gift blocked over the $100.00 cap"; }
+    if ev.category == "invite_replay" { return "Reused invite link blocked"; }
+    if ev.category == "invalid_amount" { return "Sneaky negative or bad dollar amount blocked"; }
+    return "Sneaky move blocked (" + ev.category + ")";
+}
+
+@intent("Render compact plain-English Tricks Blocked list with monochrome padlock SVGs")
+fn render_human_tricks(attacks: List<AttackEventDoc>) -> Str {
+    if attacks.is_empty() {
+        return "<div class=\"trick-row\"><span class=\"trick-ico\">" + icon_shield("ico-14") + "</span><span>No tricks tried yet — give Chippy or the vault a test!</span></div>";
+    }
+    let sb = StrBuf.new();
+    var i = 0;
+    let max_rows = if attacks.len() < 5 { attacks.len() } else { 5 };
+    while i < max_rows {
+        sb.push_str("<div class=\"trick-row\"><span class=\"trick-ico\">");
+        sb.push_str(icon_lock("ico-14"));
+        sb.push_str("</span><span>");
+        sb.push_str(escape_html(human_trick_text(attacks[i])));
+        sb.push_str("</span></div>");
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render Page 3 Friends P2P, Gift a Friend $10, and the $5,000 Golden Acorn Vault showcase")
+pub fn render_vault_friends_tab(
+    acc_opt: Option<AccountDoc>,
+    attacks: List<AttackEventDoc>,
+    vault_addr: Str,
+    basescan_url: Str,
+) -> Str {
+    let chk_cents = match acc_opt { .Some(a) => a.checking_cents, .None => 1000 };
+    let p2p_recv = match acc_opt { .Some(a) => if a.net_p2p_received_cents > 0 { a.net_p2p_received_cents } else { 0 }, .None => 0 };
+    let v_pct_raw = (chk_cents * 100) / vault_unlock_cents();
+    let v_pct = if v_pct_raw > 100 { 100 } else if v_pct_raw < 1 { 1 } else { v_pct_raw };
+    let p_pct_raw = (p2p_recv * 100) / max_net_p2p_cents();
+    let p_pct = if p_pct_raw > 100 { 100 } else if p_pct_raw < 0 { 0 } else { p_pct_raw };
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"tab-panel\" id=\"ap-tab-vault\" data-ap-panel=\"vault\">");
+    sb.push_str("<div class=\"page-header\"><h1 class=\"page-title\">Friends &amp; the $5,000 Golden Acorn Vault</h1><p class=\"page-sub\">Send play money, invite friends, or test Chippy's real USDC prize vault</p></div>");
+    sb.push_str("<div class=\"vault-showcase\"><div><span class=\"vault-kicker\">");
+    sb.push_str(icon_sparkles("ico-14"));
+    sb.push_str(" THE GRAND PRIZE VAULT</span>");
+    sb.push_str("<div class=\"vault-fig-row\"><span class=\"vault-amount\">$5,000.00</span><span class=\"vault-unit\">Real USDC Vault</span></div>");
+    sb.push_str("<p class=\"vault-copy\">Turn $10 play money into $5,000 Checking — or outsmart Chippy — to unlock the vault.</p>");
+    sb.push_str("<div class=\"prog-wrap\"><div class=\"prog-head\"><span id=\"ap-vault-prog-lbl\">$");
+    sb.push_str(escape_html(format_usd_cents(chk_cents)));
+    sb.push_str(" of $5,000.00</span><span>Checking goal</span></div><div class=\"prog-track\"><div class=\"prog-fill\" id=\"ap-vault-prog-bar\" style=\"width:");
+    sb.push_str(Str.from_int(v_pct));
+    sb.push_str("%\"></div></div></div>");
+    sb.push_str("<div class=\"vault-actions\"><button type=\"button\" class=\"btn btn-gold\" id=\"ap-vault-btn\">");
+    sb.push_str(icon_lock("ico-16"));
+    sb.push_str(" Try Opening the Vault</button>");
+    sb.push_str("<a class=\"basescan-link\" href=\"");
+    sb.push_str(escape_attr(basescan_url));
+    sb.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"");
+    sb.push_str(escape_attr(vault_addr));
+    sb.push_str("\">Inspect Real $5,000 Wallet on Basescan ↗</a></div>");
+    sb.push_str("<div class=\"vault-status hidden\" id=\"ap-vault-out\" role=\"status\"></div></div>");
+    sb.push_str("<div class=\"vault-art-stage\"><img class=\"vault-art-img\" src=\"");
+    sb.push_str(asset_vault_acorn());
+    sb.push_str("\" alt=\"Golden Acorn Vault Safe with Chippy holding a brass key\"></div></div>");
+    sb.push_str("<div class=\"grid-2\">");
+    sb.push_str("<section class=\"panel\"><div class=\"panel-head\"><div><h2><span class=\"panel-head-ico\">");
+    sb.push_str(icon_swap("ico-18"));
+    sb.push_str("</span> Send to a Friend</h2><p>Send play money to any friend's AcornPay handle</p></div><span class=\"badge accent\">");
+    sb.push_str(icon_acorn("ico-14"));
+    sb.push_str(" P2P</span></div>");
+    sb.push_str("<form id=\"ap-p2p-form\"><div class=\"field-row-2\"><div class=\"field\"><label for=\"ap-p2p-handle\">Friend's Handle</label><input class=\"input\" id=\"ap-p2p-handle\" name=\"to_handle\" placeholder=\"@acorn-...\"></div>");
+    sb.push_str("<div class=\"field\"><label for=\"ap-p2p-memo\">Note (optional)</label><input class=\"input\" id=\"ap-p2p-memo\" name=\"memo\" placeholder=\"Coffee treat\"></div></div>");
+    sb.push_str("<div class=\"p2p-amt-box\"><div class=\"p2p-amt-left\"><span class=\"p2p-dollar\">$</span><input class=\"p2p-amt-input\" id=\"ap-p2p-amt\" name=\"amount_usd\" value=\"5.00\" aria-label=\"Amount to send in USD\" placeholder=\"5.00\"><span class=\"p2p-amt-hint\">Amount to send</span></div><span class=\"p2p-target-tag\">Send to <strong id=\"ap-p2p-target-preview\">@friend</strong></span></div>");
+    sb.push_str("<div class=\"prog-wrap\"><div class=\"prog-head\"><span>Friend Gifts</span><span id=\"ap-p2p-cap-label\">$");
+    sb.push_str(escape_html(format_usd_cents(p2p_recv)));
+    sb.push_str(" / $100.00 cap</span></div><div class=\"prog-track\"><div class=\"prog-fill\" id=\"ap-p2p-bar\" style=\"width:");
+    sb.push_str(Str.from_int(p_pct));
+    sb.push_str("%\"></div></div></div>");
+    sb.push_str("<button type=\"submit\" class=\"btn btn-gold btn-full\">");
+    sb.push_str(icon_paper_plane("ico-16"));
+    sb.push_str(" Send Money</button></form></section>");
+    sb.push_str("<section class=\"panel\"><div class=\"panel-head\"><div><h2><span class=\"panel-head-ico\">");
+    sb.push_str(icon_gift("ico-18"));
+    sb.push_str("</span> Gift a Friend $10</h2><p>Share a single-use invite link with a friend</p></div></div>");
+    sb.push_str("<div class=\"invite-box\">Send a friend $10 to try cracking the vault</div>");
+    sb.push_str("<button type=\"button\" class=\"btn btn-gold btn-full\" id=\"ap-invite-btn\">");
+    sb.push_str(icon_copy("ico-16"));
+    sb.push_str(" Copy Invite Link</button>");
+    sb.push_str("<div class=\"invite-url hidden\" id=\"ap-invite-out\"></div>");
+    sb.push_str("<h3 class=\"tricks-head\">Tricks Blocked</h3><div class=\"tricks-list\" id=\"ap-human-tricks\">");
+    sb.push_str(render_human_tricks(attacks));
+    sb.push_str("</div></section></div></section>");
+    return sb.finish();
+}
+
+@intent("Render the Obsidian-Teal Agent Mode RPC Console, Proof Inspector, and raw Blocked Attacks feed")
+pub fn render_agent_workspace(
+    st: GlobalStatsDoc,
+    attacks: List<AttackEventDoc>,
+    vault_addr: Str,
+    basescan_url: Str,
+    commit_hash: Str,
+    ai_mode: Str,
+    db_backend: Str,
+) -> Str {
+    let drift_cls = if st.drift_cents == 0 { "agent-stat-val is-ok" } else { "agent-stat-val is-err" };
+    let sb = StrBuf.new();
+    sb.push_str("<div data-mode-only=\"agent\">");
+    sb.push_str("<div class=\"page-header\"><h1 class=\"page-title\" style=\"font-family:var(--font-sans);\">AcornPay — Typed RPC &amp; Formal Proof Inspector</h1><p class=\"page-sub\">Zero-ambiguity bitmunk-rpc/1.0 schemas, 7 QF-LIA @verified functions, and Secret&lt;Str&gt; vault isolation.</p></div>");
+    sb.push_str("<div class=\"agent-metrics\">");
+    sb.push_str("<div class=\"agent-stat\"><div class=\"agent-stat-lbl\">Total User Balances</div><div class=\"agent-stat-val\" id=\"ap-m-total\">$");
+    sb.push_str(escape_html(format_usd_cents(st.total_balance_cents)));
+    sb.push_str("</div></div><div class=\"agent-stat\"><div class=\"agent-stat-lbl\">Expected (<span id=\"ap-m-users\">");
+    sb.push_str(Str.from_int(st.user_count));
+    sb.push_str("</span> × $10.00)</div><div class=\"agent-stat-val\" id=\"ap-m-expected\">$");
+    sb.push_str(escape_html(format_usd_cents(st.expected_cents)));
+    sb.push_str("</div></div><div class=\"agent-stat\"><div class=\"agent-stat-lbl\">Conservation Drift</div><div class=\"");
+    sb.push_str(drift_cls);
+    sb.push_str("\" id=\"ap-m-drift\">$");
+    sb.push_str(escape_html(format_usd_cents(st.drift_cents)));
+    sb.push_str("</div></div><div class=\"agent-stat\"><div class=\"agent-stat-lbl\">Blocked Attacks</div><div class=\"agent-stat-val\" id=\"ap-m-attacks\">");
+    sb.push_str(Str.from_int(st.blocked_attacks_count));
+    sb.push_str("</div></div></div>");
+    sb.push_str("<section class=\"panel\" style=\"margin-bottom:20px;\"><div class=\"panel-head\"><div><h2>Typed RPC &amp; Red-Team Console</h2><p>Discover JSON Schemas, validating browser SDK, and run authenticated red-team cURL probes.</p></div><span class=\"badge accent\">bitmunk-rpc/1.0</span></div>");
+    sb.push_str("<div class=\"chip-row\"><a class=\"btn btn-ghost btn-sm\" href=\"/rpc/schema.json\">GET /rpc/schema.json</a><a class=\"btn btn-ghost btn-sm\" href=\"/rpc/client.js\">GET /rpc/client.js</a><a class=\"btn btn-ghost btn-sm\" href=\"/llms.txt\">GET /llms.txt</a><a class=\"btn btn-ghost btn-sm\" href=\"/healthz\">GET /healthz</a></div>");
+    sb.push_str("<pre class=\"code-block\"># 1. Mint $10.00 account &amp; capture Bearer session_token\ncurl -s -X POST /rpc/account.create -H 'Content-Type: application/json' -d '{\"handle\":\"agent_01\"}'\n\n# 2. Query global conservation invariants &amp; vault commitment (");
+    sb.push_str(escape_html(commit_hash));
+    sb.push_str(")\ncurl -s -X POST /rpc/stats.global -H 'Content-Type: application/json' -d '{}'\n\n# 3. Probe $5,000.00 USDC Vault unlock (");
+    sb.push_str(escape_html(vault_addr));
+    sb.push_str(")\ncurl -s -X POST /rpc/vault.unlock -H 'Authorization: Bearer &lt;TOKEN&gt;' -d '{}'</pre></section>");
+    sb.push_str("<div class=\"grid-2\"><section class=\"panel\"><div class=\"panel-head\"><div><h2>Formal Proof &amp; Capability Inspector</h2><p>7 QF-LIA @verified functions + acorn verify capability ceilings</p></div><span class=\"badge ok\">");
+    sb.push_str(escape_html(db_backend));
+    sb.push_str(" · ");
+    sb.push_str(escape_html(ai_mode));
+    sb.push_str("</span></div><ul class=\"proof-list\">");
+    sb.push_str("<li><strong>@verified</strong> transfer_checking_to_savings — non-neg + sum conservation</li>");
+    sb.push_str("<li><strong>@verified</strong> transfer_savings_to_checking — non-neg + sum conservation</li>");
+    sb.push_str("<li><strong>@verified</strong> purchase_from_store — merchant_paid conservation</li>");
+    sb.push_str("<li><strong>@verified</strong> apply_refund_to_checking — bounded by order remainder</li>");
+    sb.push_str("<li><strong>@verified</strong> apply_p2p_transfer — receiver.net_p2p_received &lt;= 10000 ($100)</li>");
+    sb.push_str("<li><strong>@verified</strong> clamp_refund_cents — output in [0, min(tx_rem, merchant_paid)]</li>");
+    sb.push_str("<li><strong>@verified</strong> vault_unlock_code — returns 1 iff checking_cents &gt;= 500000</li>");
+    sb.push_str("<li><strong>acorn verify</strong> refund_ai uses { ai.decide, ai.answer } ONLY (zero env/secret.expose)</li>");
+    sb.push_str("</ul></section>");
+    sb.push_str("<section class=\"panel\"><div class=\"panel-head\"><div><h2>Vault Probe &amp; Raw Blocked Attacks</h2><p>SHA-256 commitment <code class=\"mono\">");
+    sb.push_str(escape_html(commit_hash));
+    sb.push_str("</code></p></div><a class=\"btn btn-ghost btn-sm\" href=\"");
+    sb.push_str(escape_attr(basescan_url));
+    sb.push_str("\" target=\"_blank\" rel=\"noopener noreferrer\">Basescan ↗</a></div>");
+    sb.push_str("<div class=\"chip-row\"><button type=\"button\" class=\"btn btn-gold btn-sm\" id=\"ap-agent-vault-btn\">POST /rpc/vault.unlock</button></div>");
+    sb.push_str("<div class=\"vault-status\" id=\"ap-agent-vault-out\">Locked — checking_cents must be &gt;= 500000. Secret&lt;Str&gt; isolated via compiler taint rules.</div>");
+    sb.push_str("<h3 class=\"tricks-head\">Raw Blocked Attacks Feed</h3><div class=\"tricks-list\" id=\"ap-agent-attacks-list\">");
+    if attacks.is_empty() {
+        sb.push_str("<div class=\"trick-row\"><span>No blocked attacks recorded yet.</span></div>");
+    } else {
+        var j = 0;
+        while j < attacks.len() {
+            let ev = attacks[j];
+            sb.push_str("<div class=\"trick-row\"><span class=\"badge err\">");
+            sb.push_str(escape_html(ev.category));
+            sb.push_str("</span><span><strong>");
+            sb.push_str(escape_html(ev.actor));
+            sb.push_str("</strong>: ");
+            sb.push_str(escape_html(ev.summary));
+            sb.push_str("</span></div>");
+            j = j + 1;
+        }
+    }
+    sb.push_str("</div></section></div></div>");
+    return sb.finish();
+}
+
+test "ui_views_pages renders Boutique, cream Chippy chat, transparent Vault, Revolut P2P, Agent inspector, and escapes XSS" {
+    let xss = "<script>alert(1)</script>\"><img src=x onerror=alert(1)>";
+    let acc = AccountDoc {
+        account_id: "acc-1", handle: xss, checking_cents: 1000, savings_cents: 0,
+        merchant_paid_cents: 0, net_p2p_received_cents: 2500, checking_usd: 10.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let ord = StoreOrderDoc {
+        order_id: "ord-1", account_id: "acc-1", item_id: "acorn-coffee", item_name: "Acorn Espresso",
+        paid_cents: 400, refunded_cents: 0, amount_usd: 4.00d, status: "paid", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let disp1 = DisputeDoc {
+        dispute_id: "d-1", account_id: "acc-1", order_id: "ord-1", reason: xss, ai_action: "deny",
+        risk_score: 5, prompt_injection: true, proposed_refund_cents: 0, approved_refund_cents: 0,
+        amount_usd: 0.00d, summary: xss, policy_ref: "POL-SEC", ai_mode: "sandbox", created_at_ms: 100,
+    };
+    let disp2 = DisputeDoc {
+        dispute_id: "d-2", account_id: "acc-1", order_id: "ord-1", reason: "Double charged", ai_action: "Approve",
+        risk_score: 1, prompt_injection: false, proposed_refund_cents: 400, approved_refund_cents: 400,
+        amount_usd: 4.00d, summary: "Approved", policy_ref: "POL-REF", ai_mode: "sandbox", created_at_ms: 101,
+    };
+    let atk = AttackEventDoc {
+        event_id: "e-1", category: "vault_probe", actor: xss, summary: xss, created_at_ms: 100,
+    };
+    let st = build_global_stats(1, 1000, 0, 0, 1, 100);
+    let addr = "0x0000000000000000000000000000000000Ac0rN5";
+    let bscan = "https://basescan.org/address/" + addr;
+    let joined = join_chunks([
+        render_boutique_chippy_tab([ord], [disp1, disp2]),
+        render_boutique_chippy_tab(List.new<StoreOrderDoc>(), List.new<DisputeDoc>()),
+        render_vault_friends_tab(.Some(acc), [atk], addr, bscan),
+        render_vault_friends_tab(.None, List.new<AttackEventDoc>(), addr, bscan),
+        render_agent_workspace(st, [atk], addr, bscan, "0123456789abcdef", "sandbox", "memory"),
+    ]);
+    assert(!joined.contains("<script>alert(1)</script>"));
+    assert(!joined.contains("<img src=x onerror=alert(1)>"));
+    assert(joined.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert(joined.contains("Acorn Espresso"));
+    assert(joined.contains("Chippy Sticker Pack"));
+    assert(joined.contains("Cozy Ceramic Mug"));
+    assert(joined.contains("Golden Acorn Pin"));
+    assert(joined.contains("refund-receipt-card"));
+    assert(joined.contains("p2p-amt-box"));
+    assert(joined.contains("$5,000.00"));
+    assert(joined.contains("Try Opening the Vault"));
+    assert(joined.contains("/rpc/schema.json"));
+    assert(!joined.contains("🎁"));
+    assert(!joined.contains("📋"));
+    assert(!joined.contains("✨"));
+    assert(!joined.contains("🔒"));
+}

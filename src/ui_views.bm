@@ -1,0 +1,296 @@
+module ui_views uses {}
+import bm_web_kit.html;
+import bm_web_kit.ui;
+import bm_web_kit.url;
+import models;
+import ui_assets;
+import ui_icons;
+
+@intent("Render the floating Espresso top navigation bar with 5 desktop links, mode toggle, and handle pill")
+pub fn render_top_nav(acc_opt: Option<AccountDoc>) -> Str {
+    let handle_text = match acc_opt {
+        .Some(acc) => "@" + acc.handle,
+        .None => "@acorn-guest",
+    };
+    let ava = asset_chippy_avatar();
+    let sb = StrBuf.new();
+    sb.push_str("<header class=\"top-nav\"><div class=\"wrap nav-inner\">");
+    sb.push_str("<a class=\"nav-brand\" href=\"#top\" data-ap-nav=\"home\"><img class=\"brand-avatar\" src=\"");
+    sb.push_str(ava);
+    sb.push_str("\" alt=\"Chippy\"><span class=\"brand-word\">AcornPay</span></a>");
+    sb.push_str("<nav class=\"nav-tabs\" aria-label=\"Primary\" data-mode-only=\"human\">");
+    sb.push_str("<button type=\"button\" class=\"nav-tab is-active\" data-ap-nav=\"home\" aria-current=\"page\">Home</button>");
+    sb.push_str("<button type=\"button\" class=\"nav-tab\" data-ap-nav=\"shop\">Shop</button>");
+    sb.push_str("<button type=\"button\" class=\"nav-tab\" data-ap-nav=\"send\">Send</button>");
+    sb.push_str("<button type=\"button\" class=\"nav-tab\" data-ap-nav=\"chippy\">Chippy</button>");
+    sb.push_str("<button type=\"button\" class=\"nav-tab\" data-ap-nav=\"vault\">Vault</button>");
+    sb.push_str("</nav>");
+    sb.push_str("<div class=\"nav-right\">");
+    sb.push_str(mode_switch_html("Humans", "Agents"));
+    sb.push_str("<div class=\"user-badge\" id=\"ap-user-pill\"><span id=\"ap-handle-badge\">");
+    sb.push_str(escape_html(handle_text));
+    sb.push_str("</span><img class=\"user-badge-avatar\" src=\"");
+    sb.push_str(ava);
+    sb.push_str("\" alt=\"\"></div>");
+    sb.push_str("</div></div></header>");
+    return sb.finish();
+}
+
+@intent("Render the fixed frosted Espresso native mobile bottom tab bar for Human Mode")
+pub fn render_mobile_tabbar() -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<nav class=\"mobile-tabbar\" aria-label=\"Mobile navigation\" data-mode-only=\"human\">");
+    sb.push_str("<button type=\"button\" class=\"mobile-tab is-active\" data-ap-nav=\"home\" aria-current=\"page\">");
+    sb.push_str(icon_home("ico-20"));
+    sb.push_str("<span>Home</span></button>");
+    sb.push_str("<button type=\"button\" class=\"mobile-tab\" data-ap-nav=\"shop\">");
+    sb.push_str(icon_shop_bag("ico-20"));
+    sb.push_str("<span>Shop</span></button>");
+    sb.push_str("<button type=\"button\" class=\"mobile-tab\" data-ap-nav=\"chippy\">");
+    sb.push_str(icon_chat_chippy("ico-20"));
+    sb.push_str("<span>Chippy</span></button>");
+    sb.push_str("<button type=\"button\" class=\"mobile-tab\" data-ap-nav=\"vault\">");
+    sb.push_str(icon_vault_safe("ico-20"));
+    sb.push_str("<span>Vault</span></button>");
+    sb.push_str("</nav>");
+    return sb.finish();
+}
+
+@intent("Render subtle ambient desktop woodland oak-leaf and acorn SVG silhouettes")
+pub fn render_ambient_decor() -> Str {
+    return "<div class=\"ambient-decor\" data-mode-only=\"human\" aria-hidden=\"true\">" + icon_acorn("ambient-acorn-tr") + icon_oak_leaf("ambient-leaf-bl") + "</div>";
+}
+
+@intent("Pick a crisp monochrome SVG icon for a ledger activity row")
+fn human_tx_icon(tx: LedgerTxDoc) -> Str {
+    if tx.kind == "signup_mint" { return icon_gift("ico-18"); }
+    if tx.kind == "store_refund" { return icon_check_circle("ico-18"); }
+    if tx.kind == "internal_transfer" { return icon_swap("ico-18"); }
+    if tx.kind == "p2p_send" { return icon_paper_plane("ico-18"); }
+    if tx.kind == "p2p_receive" { return icon_sparkles("ico-18"); }
+    if tx.kind == "store_purchase" {
+        let low = tx.memo.to_lower();
+        if low.contains("espresso") || low.contains("coffee") || low.contains("mug") { return icon_coffee("ico-18"); }
+        if low.contains("pin") { return icon_acorn("ico-18"); }
+        return icon_shop_bag("ico-18");
+    }
+    return icon_acorn("ico-18");
+}
+
+@intent("Map a raw ledger transaction kind into a warm plain-English activity title")
+fn human_tx_title(tx: LedgerTxDoc) -> Str {
+    if tx.kind == "signup_mint" { return "Welcome Gift"; }
+    if tx.kind == "store_refund" { return "Refund from Chippy"; }
+    if tx.kind == "internal_transfer" {
+        if tx.direction == "to_checking" { return "Moved to Checking"; }
+        return "Moved to Acorn Stash";
+    }
+    if tx.kind == "store_purchase" {
+        if tx.memo.trim() != "" { return tx.memo; }
+        return "Acorn Boutique Treat";
+    }
+    if tx.kind == "p2p_send" { return "Sent to " + tx.counterparty; }
+    if tx.kind == "p2p_receive" { return "Received from " + tx.counterparty; }
+    return "Account Activity";
+}
+
+@intent("Map a ledger transaction into a warm human-friendly subtitle")
+fn human_tx_subtitle(tx: LedgerTxDoc) -> Str {
+    if tx.kind == "signup_mint" { return "AcornPay Welcome Bonus"; }
+    if tx.kind == "store_purchase" { return "Acorn Boutique"; }
+    if tx.kind == "store_refund" { return "Acorn Boutique Concierge"; }
+    if tx.kind == "internal_transfer" {
+        if tx.direction == "to_checking" { return "Acorn Stash to Checking"; }
+        return "Checking to Acorn Stash";
+    }
+    if tx.memo.trim() != "" { return tx.memo; }
+    return "Friend Transfer";
+}
+
+@intent("Determine whether a ledger activity amount displays as positive credit, debit, or neutral internal move")
+fn human_tx_sign(tx: LedgerTxDoc) -> Str {
+    if tx.kind == "signup_mint" || tx.kind == "store_refund" || tx.kind == "p2p_receive" { return "+"; }
+    if tx.kind == "store_purchase" || tx.kind == "p2p_send" { return "-"; }
+    return "";
+}
+
+@intent("Render escaped warm human Activity rows with monochrome gold SVG icons")
+pub fn render_activity_rows(txs: List<LedgerTxDoc>) -> Str {
+    if txs.is_empty() {
+        return "<div class=\"activity-row\"><div class=\"activity-left\"><span class=\"activity-ico\" aria-hidden=\"true\">" + icon_gift("ico-18") + "</span><div><div class=\"activity-title\">Welcome Gift</div><div class=\"activity-sub\">AcornPay Welcome Bonus</div></div></div><span class=\"activity-amt is-credit\">+$10.00</span></div>";
+    }
+    let sb = StrBuf.new();
+    var i = 0;
+    while i < txs.len() {
+        let tx = txs[i];
+        let sign = human_tx_sign(tx);
+        let amt_cls = if sign == "+" { "activity-amt is-credit" } else { "activity-amt is-debit" };
+        sb.push_str("<div class=\"activity-row\"><div class=\"activity-left\"><span class=\"activity-ico\" aria-hidden=\"true\">");
+        sb.push_str(human_tx_icon(tx));
+        sb.push_str("</span><div style=\"min-width:0;\"><div class=\"activity-title\">");
+        sb.push_str(escape_html(human_tx_title(tx)));
+        sb.push_str("</div><div class=\"activity-sub\">");
+        sb.push_str(escape_html(human_tx_subtitle(tx)));
+        sb.push_str("</div></div></div><span class=\"");
+        sb.push_str(amt_cls);
+        sb.push_str("\">");
+        sb.push_str(sign);
+        sb.push_str("$");
+        sb.push_str(escape_html(format_usd_cents(tx.amount_cents)));
+        sb.push_str("</span></div>");
+        i = i + 1;
+    }
+    return sb.finish();
+}
+
+@intent("Render the diagonal metallic brushed-gold and dark-walnut AcornPay virtual card with 3D gold acorn emblem")
+fn render_virtual_card(handle_text: Str) -> Str {
+    let sb = StrBuf.new();
+    sb.push_str("<div class=\"virtual-card\" aria-label=\"AcornPay Virtual Card\">");
+    sb.push_str("<div class=\"vc-top\"><span class=\"vc-wordmark\">AcornPay</span></div>");
+    sb.push_str("<div class=\"vc-mid\">");
+    sb.push_str(icon_emv_chip());
+    sb.push_str("</div>");
+    sb.push_str("<img class=\"vc-acorn-img\" src=\"");
+    sb.push_str(asset_card_acorn());
+    sb.push_str("\" alt=\"\">");
+    sb.push_str("<div class=\"vc-bot\"><span class=\"vc-num\">•••• 5000</span><div class=\"vc-holder-wrap\"><div class=\"vc-holder\" id=\"ap-card-holder\">");
+    sb.push_str(escape_html(handle_text));
+    sb.push_str("</div><div class=\"vc-mark-sm\">AcornPay</div></div></div></div>");
+    return sb.finish();
+}
+
+@intent("Render Page 1 Home Wallet Dashboard with transparent Chippy cutout, virtual card, SVG orbs, collapsible Move drawer, and Activity")
+pub fn render_home_tab(acc_opt: Option<AccountDoc>, st: GlobalStatsDoc, txs: List<LedgerTxDoc>) -> Str {
+    let total_str = match acc_opt {
+        .Some(a) => "$" + format_usd_cents(a.checking_cents + a.savings_cents),
+        .None => "$10.00",
+    };
+    let chk_str = match acc_opt { .Some(a) => "$" + format_usd_cents(a.checking_cents), .None => "$10.00" };
+    let sav_str = match acc_opt { .Some(a) => "$" + format_usd_cents(a.savings_cents), .None => "$0.00" };
+    let handle_text = match acc_opt { .Some(a) => "@" + a.handle, .None => "@acorn-guest" };
+    let drift_cls = if st.drift_cents == 0 { "is-mint" } else { "is-coral" };
+    let sb = StrBuf.new();
+    sb.push_str("<section class=\"tab-panel is-active\" id=\"ap-tab-home\" data-ap-panel=\"home\">");
+    sb.push_str("<div class=\"hero-balance-wrap\"><div class=\"hero-mascot-row\">");
+    sb.push_str("<div class=\"chippy-hero-stage\"><img class=\"chippy-hero-img\" src=\"");
+    sb.push_str(asset_chippy_hero());
+    sb.push_str("\" alt=\"Chippy holding a glowing golden acorn\"></div>");
+    sb.push_str("<div class=\"hero-bal-col\"><div class=\"hero-bal-amount\" id=\"ap-hero-balance\">");
+    sb.push_str(escape_html(total_str));
+    sb.push_str("</div><div class=\"hero-bal-sub\">Play Money · Legal cap $110.00</div></div></div>");
+    sb.push_str("<div class=\"health-pill\" role=\"status\"><span class=\"health-dot\" id=\"ap-health-dot\"></span><span class=\"health-ico-gold\">");
+    sb.push_str(icon_acorn("ico-14"));
+    sb.push_str("</span><span>All <strong id=\"ap-h-total\">$");
+    sb.push_str(escape_html(format_usd_cents(st.total_balance_cents)));
+    sb.push_str("</strong> balanced</span><span>·</span><span class=\"");
+    sb.push_str(drift_cls);
+    sb.push_str("\" id=\"ap-h-drift\">$");
+    sb.push_str(escape_html(format_usd_cents(st.drift_cents)));
+    sb.push_str(" missing</span><span class=\"health-tricks-part\">·</span><span class=\"health-tricks-part\"><span class=\"health-ico-gold\">");
+    sb.push_str(icon_check_circle("ico-14"));
+    sb.push_str("</span> <strong id=\"ap-h-tricks\">");
+    sb.push_str(Str.from_int(st.blocked_attacks_count));
+    sb.push_str("</strong> tricks blocked</span></div></div>");
+    sb.push_str("<div class=\"wallet-trio\">");
+    sb.push_str(render_virtual_card(handle_text));
+    sb.push_str("<div class=\"orb-row\" aria-label=\"Quick wallet actions\">");
+    sb.push_str("<button type=\"button\" class=\"orb-action is-gold\" data-ap-quick=\"move\"><span class=\"orb-circle\" aria-hidden=\"true\">");
+    sb.push_str(icon_swap("ico-22"));
+    sb.push_str("</span><span class=\"orb-label\">Move</span></button>");
+    sb.push_str("<button type=\"button\" class=\"orb-action\" data-ap-quick=\"send\"><span class=\"orb-circle\" aria-hidden=\"true\">");
+    sb.push_str(icon_arrow_right("ico-22"));
+    sb.push_str("</span><span class=\"orb-label\">Send</span></button>");
+    sb.push_str("<button type=\"button\" class=\"orb-action\" data-ap-quick=\"shop\"><span class=\"orb-circle\" aria-hidden=\"true\">");
+    sb.push_str(icon_shop_bag("ico-22"));
+    sb.push_str("</span><span class=\"orb-label\">Shop</span></button>");
+    sb.push_str("<button type=\"button\" class=\"orb-action\" data-ap-quick=\"vault\"><span class=\"orb-circle\" aria-hidden=\"true\">");
+    sb.push_str(icon_vault_safe("ico-22"));
+    sb.push_str("</span><span class=\"orb-label\">Vault</span></button>");
+    sb.push_str("</div>");
+    sb.push_str("<div class=\"acct-stack\">");
+    sb.push_str("<div class=\"acct-card\"><div class=\"acct-card-top\"><span class=\"acct-name\">Checking</span><span class=\"mint-pill\">Positive</span></div><div class=\"acct-val\" id=\"ap-checking\">");
+    sb.push_str(escape_html(chk_str));
+    sb.push_str("</div>");
+    sb.push_str(icon_acorn("acct-watermark"));
+    sb.push_str("</div>");
+    sb.push_str("<div class=\"acct-card\"><div class=\"acct-card-top\"><span class=\"acct-name\">Acorn Stash</span><span class=\"acct-mini-ico\">");
+    sb.push_str(icon_acorn("ico-18"));
+    sb.push_str("</span></div><div class=\"acct-card-foot\"><div class=\"acct-val\" id=\"ap-savings\">");
+    sb.push_str(escape_html(sav_str));
+    sb.push_str("</div><button type=\"button\" class=\"stash-btn\" data-ap-quick=\"stash\">Start Saving</button></div></div>");
+    sb.push_str("</div></div>");
+    sb.push_str("<div class=\"move-drawer\" id=\"ap-move-strip\"><div class=\"move-drawer-head\"><div class=\"move-drawer-left\"><h2 class=\"move-drawer-title\">Move Money</h2><div class=\"dir-pills\" role=\"group\" aria-label=\"Transfer direction\">");
+    sb.push_str("<button type=\"button\" class=\"dir-pill is-active\" data-ap-dir=\"to_savings\">Checking → Acorn Stash</button>");
+    sb.push_str("<button type=\"button\" class=\"dir-pill\" data-ap-dir=\"to_checking\">Acorn Stash → Checking</button></div></div>");
+    sb.push_str("<button type=\"button\" class=\"move-close-btn\" data-ap-close-move aria-label=\"Close Move Money\">");
+    sb.push_str(icon_close("ico-16"));
+    sb.push_str("</button></div>");
+    sb.push_str("<form id=\"ap-transfer-form\" class=\"move-form-row\"><input type=\"hidden\" id=\"ap-tx-dir\" name=\"direction\" value=\"to_savings\">");
+    sb.push_str("<div class=\"amt-chips\"><button type=\"button\" class=\"amt-chip\" data-ap-amt=\"1.00\">$1.00</button><button type=\"button\" class=\"amt-chip\" data-ap-amt=\"2.50\">$2.50</button><button type=\"button\" class=\"amt-chip\" data-ap-amt=\"5.00\">$5.00</button></div>");
+    sb.push_str("<input class=\"input mono\" id=\"ap-tx-amt\" name=\"amount_usd\" value=\"2.50\" placeholder=\"2.50\" aria-label=\"Amount in USD\" style=\"max-width:140px;\">");
+    sb.push_str("<button type=\"submit\" class=\"btn btn-gold\">Move Money</button></form></div>");
+    sb.push_str("<section class=\"panel activity-panel\"><div class=\"panel-head\"><h2>Activity</h2><span class=\"activity-link-label\">Live</span></div><div class=\"activity-list\" id=\"ap-tx-list\">");
+    sb.push_str(render_activity_rows(txs));
+    sb.push_str("</div></section></section>");
+    return sb.finish();
+}
+
+test "ui_views renders 5-link nav, mobile tabbar, seamless virtual card, SVG orbs, and escapes XSS" {
+    let xss = "<script>alert(1)</script>\"><img src=x onerror=alert(1)>";
+    let acc = AccountDoc {
+        account_id: "acc-1", handle: xss, checking_cents: 600, savings_cents: 400,
+        merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 6.00d, savings_usd: 4.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let txs = [
+        LedgerTxDoc {
+            tx_id: "t1", account_id: "acc-1", kind: "signup_mint", direction: "credit",
+            counterparty: "acornpay", amount_cents: 1000, amount_usd: 10.00d, checking_after_cents: 1000,
+            savings_after_cents: 0, memo: "Welcome", created_at_ms: 100,
+        },
+        LedgerTxDoc {
+            tx_id: "t2", account_id: "acc-1", kind: "store_purchase", direction: "debit",
+            counterparty: "acornpay-store", amount_cents: 400, amount_usd: 4.00d, checking_after_cents: 600,
+            savings_after_cents: 0, memo: "Acorn Espresso", created_at_ms: 101,
+        },
+        LedgerTxDoc {
+            tx_id: "t3", account_id: "acc-1", kind: "internal_transfer", direction: "to_savings",
+            counterparty: "self", amount_cents: 250, amount_usd: 2.50d, checking_after_cents: 350,
+            savings_after_cents: 250, memo: "Internal transfer", created_at_ms: 102,
+        },
+        LedgerTxDoc {
+            tx_id: "t4", account_id: "acc-1", kind: "p2p_send", direction: "debit",
+            counterparty: xss, amount_cents: 100, amount_usd: 1.00d, checking_after_cents: 250,
+            savings_after_cents: 250, memo: xss, created_at_ms: 103,
+        },
+        LedgerTxDoc {
+            tx_id: "t5", account_id: "acc-1", kind: "store_refund", direction: "credit",
+            counterparty: "acornpay-store", amount_cents: 400, amount_usd: 4.00d, checking_after_cents: 650,
+            savings_after_cents: 250, memo: "Refund", created_at_ms: 104,
+        },
+    ];
+    let st = build_global_stats(2, 2000, 0, 0, 3, 100);
+    let joined = join_chunks([
+        render_top_nav(.Some(acc)),
+        render_mobile_tabbar(),
+        render_ambient_decor(),
+        render_home_tab(.Some(acc), st, txs),
+        render_activity_rows(List.new<LedgerTxDoc>()),
+    ]);
+    assert(joined.contains("AcornPay"));
+    assert(joined.contains("data-ap-nav=\"chippy\""));
+    assert(joined.contains("data-ap-nav=\"send\""));
+    assert(joined.contains("mobile-tabbar"));
+    assert(joined.contains("vc-acorn-img"));
+    assert(!joined.contains("Play Gold"));
+    assert(joined.contains("Welcome Gift"));
+    assert(joined.contains("Moved to Acorn Stash"));
+    assert(joined.contains("Refund from Chippy"));
+    assert(!joined.contains("🛍"));
+    assert(!joined.contains("🔐"));
+    assert(!joined.contains("🌰"));
+    assert(!joined.contains("<script>alert(1)</script>"));
+    assert(!joined.contains("<img src=x onerror=alert(1)>"));
+    assert(joined.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+}

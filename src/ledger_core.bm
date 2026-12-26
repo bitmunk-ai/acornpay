@@ -1,0 +1,256 @@
+module ledger_core uses {}
+
+@intent("Return initial Checking mint amount in integer cents ($10.00)")
+@spec
+pub fn start_checking_cents() -> Int {
+    return 1000;
+}
+
+@intent("Return maximum net P2P received amount in integer cents ($100.00)")
+@spec
+pub fn max_net_p2p_cents() -> Int {
+    return 10000;
+}
+
+@intent("Return Checking balance threshold required to unlock the Vault in integer cents ($5,000.00)")
+@spec
+pub fn vault_unlock_cents() -> Int {
+    return 500000;
+}
+
+@intent("Return upper bound in integer cents for verified overflow-free arithmetic ($10,000,000.00)")
+@spec
+pub fn max_cents() -> Int {
+    return 1000000000;
+}
+
+@intent("Integer-cent account balances for formally verified AcornPay ledger transitions")
+pub struct LedgerCents {
+    @desc("Available Checking balance in integer cents")
+    pub checking: Int,
+    @desc("Available Savings balance in integer cents")
+    pub savings: Int,
+    @desc("Cumulative net cents paid to the AcornPay store merchant")
+    pub merchant_paid: Int,
+    @desc("Cumulative net P2P cents received (negative if net sender, capped at 10000)")
+    pub net_p2p_received: Int,
+} where self.checking >= 0 && self.savings >= 0 && self.merchant_paid >= 0
+
+@intent("Paired sender and receiver ledger snapshots produced by a verified P2P transfer")
+pub struct P2pPair {
+    @desc("Updated sender ledger balances after debit")
+    pub sender: LedgerCents,
+    @desc("Updated receiver ledger balances after credit")
+    pub receiver: LedgerCents,
+}
+
+@intent("Pure spec helper computing total conserved cents across checking, savings, and merchant buckets")
+@spec
+pub fn total_cents(s: LedgerCents) -> Int {
+    return s.checking + s.savings + s.merchant_paid;
+}
+
+@intent("Move positive cents from Checking to Savings while conserving total user funds")
+@verified
+pub fn transfer_checking_to_savings(s: LedgerCents, amount: Int) -> LedgerCents
+    requires(bounds) s.checking >= 0 && s.checking <= 1000000000 && s.savings >= 0 && s.savings <= 1000000000 && s.merchant_paid >= 0 && s.merchant_paid <= 1000000000
+    requires(valid_amt) amount > 0 && amount <= s.checking
+    ensures(non_neg) result.checking >= 0 && result.savings >= 0 && result.merchant_paid >= 0
+    ensures(conserved_lo) result.checking + result.savings + result.merchant_paid >= s.checking + s.savings + s.merchant_paid
+    ensures(conserved_hi) result.checking + result.savings + result.merchant_paid <= s.checking + s.savings + s.merchant_paid
+{
+    return LedgerCents {
+        checking: s.checking - amount,
+        savings: s.savings + amount,
+        merchant_paid: s.merchant_paid,
+        net_p2p_received: s.net_p2p_received,
+    };
+}
+
+@intent("Move positive cents from Savings to Checking while conserving total user funds")
+@verified
+pub fn transfer_savings_to_checking(s: LedgerCents, amount: Int) -> LedgerCents
+    requires(bounds) s.checking >= 0 && s.checking <= 1000000000 && s.savings >= 0 && s.savings <= 1000000000 && s.merchant_paid >= 0 && s.merchant_paid <= 1000000000
+    requires(valid_amt) amount > 0 && amount <= s.savings
+    ensures(non_neg) result.checking >= 0 && result.savings >= 0 && result.merchant_paid >= 0
+    ensures(conserved_lo) result.checking + result.savings + result.merchant_paid >= s.checking + s.savings + s.merchant_paid
+    ensures(conserved_hi) result.checking + result.savings + result.merchant_paid <= s.checking + s.savings + s.merchant_paid
+{
+    return LedgerCents {
+        checking: s.checking + amount,
+        savings: s.savings - amount,
+        merchant_paid: s.merchant_paid,
+        net_p2p_received: s.net_p2p_received,
+    };
+}
+
+@intent("Pay store merchant from Checking while conserving total funds across Checking, Savings, and Merchant")
+@verified
+pub fn purchase_from_store(s: LedgerCents, price: Int) -> LedgerCents
+    requires(bounds) s.checking >= 0 && s.checking <= 1000000000 && s.savings >= 0 && s.savings <= 1000000000 && s.merchant_paid >= 0 && s.merchant_paid <= 1000000000
+    requires(valid_price) price > 0 && price <= s.checking
+    ensures(non_neg) result.checking >= 0 && result.savings >= 0 && result.merchant_paid >= 0
+    ensures(merchant_inc) result.merchant_paid >= s.merchant_paid + 1
+    ensures(conserved_lo) result.checking + result.savings + result.merchant_paid >= s.checking + s.savings + s.merchant_paid
+    ensures(conserved_hi) result.checking + result.savings + result.merchant_paid <= s.checking + s.savings + s.merchant_paid
+{
+    return LedgerCents {
+        checking: s.checking - price,
+        savings: s.savings,
+        merchant_paid: s.merchant_paid + price,
+        net_p2p_received: s.net_p2p_received,
+    };
+}
+
+@intent("Apply a bounded merchant refund back to Checking without exceeding original order remainder or conserving sum")
+@verified
+pub fn apply_refund_to_checking(s: LedgerCents, refund: Int, tx_paid: Int, tx_already_refunded: Int) -> LedgerCents
+    requires(bounds) s.checking >= 0 && s.checking <= 1000000000 && s.savings >= 0 && s.savings <= 1000000000 && s.merchant_paid >= 0 && s.merchant_paid <= 1000000000
+    requires(refund_bounds) tx_paid >= 0 && tx_paid <= 1000000000 && tx_already_refunded >= 0 && tx_already_refunded <= tx_paid && refund >= 0 && refund <= tx_paid - tx_already_refunded && refund <= s.merchant_paid
+    ensures(non_neg) result.checking >= 0 && result.savings >= 0 && result.merchant_paid >= 0
+    ensures(bounded_by_tx) result.checking <= s.checking + (tx_paid - tx_already_refunded)
+    ensures(conserved_lo) result.checking + result.savings + result.merchant_paid >= s.checking + s.savings + s.merchant_paid
+    ensures(conserved_hi) result.checking + result.savings + result.merchant_paid <= s.checking + s.savings + s.merchant_paid
+{
+    return LedgerCents {
+        checking: s.checking + refund,
+        savings: s.savings,
+        merchant_paid: s.merchant_paid - refund,
+        net_p2p_received: s.net_p2p_received,
+    };
+}
+
+@intent("Execute a verified P2P transfer enforcing the $100.00 net P2P receive cap and strict cross-account conservation")
+@verified
+pub fn apply_p2p_transfer(sender: LedgerCents, receiver: LedgerCents, amount: Int) -> P2pPair
+    requires(sender_bounds) sender.checking >= 0 && sender.checking <= 1000000000 && sender.savings >= 0 && sender.savings <= 1000000000 && sender.merchant_paid >= 0 && sender.merchant_paid <= 1000000000 && sender.net_p2p_received >= -1000000000 && sender.net_p2p_received <= 10000
+    requires(receiver_bounds) receiver.checking >= 0 && receiver.checking <= 1000000000 && receiver.savings >= 0 && receiver.savings <= 1000000000 && receiver.merchant_paid >= 0 && receiver.merchant_paid <= 1000000000 && receiver.net_p2p_received >= -1000000000 && receiver.net_p2p_received <= 10000
+    requires(p2p_valid) amount > 0 && amount <= sender.checking && receiver.net_p2p_received + amount <= 10000
+    ensures(non_neg) result.sender.checking >= 0 && result.receiver.checking >= 0
+    ensures(receiver_capped) result.receiver.net_p2p_received <= 10000
+    ensures(checking_conserved_lo) result.sender.checking + result.receiver.checking >= sender.checking + receiver.checking
+    ensures(checking_conserved_hi) result.sender.checking + result.receiver.checking <= sender.checking + receiver.checking
+    ensures(total_conserved_lo) result.sender.checking + result.sender.savings + result.sender.merchant_paid + result.receiver.checking + result.receiver.savings + result.receiver.merchant_paid >= sender.checking + sender.savings + sender.merchant_paid + receiver.checking + receiver.savings + receiver.merchant_paid
+    ensures(total_conserved_hi) result.sender.checking + result.sender.savings + result.sender.merchant_paid + result.receiver.checking + result.receiver.savings + result.receiver.merchant_paid <= sender.checking + sender.savings + sender.merchant_paid + receiver.checking + receiver.savings + receiver.merchant_paid
+{
+    return P2pPair {
+        sender: LedgerCents {
+            checking: sender.checking - amount,
+            savings: sender.savings,
+            merchant_paid: sender.merchant_paid,
+            net_p2p_received: sender.net_p2p_received - amount,
+        },
+        receiver: LedgerCents {
+            checking: receiver.checking + amount,
+            savings: receiver.savings,
+            merchant_paid: receiver.merchant_paid,
+            net_p2p_received: receiver.net_p2p_received + amount,
+        },
+    };
+}
+
+@intent("Clamp any AI-proposed or user-requested refund strictly within [0, min(tx_remaining, merchant_paid)]")
+@verified
+pub fn clamp_refund_cents(requested: Int, tx_remaining: Int, merchant_paid: Int) -> Int
+    requires(bounds) requested >= -1000000000 && requested <= 1000000000 && tx_remaining >= 0 && tx_remaining <= 1000000000 && merchant_paid >= 0 && merchant_paid <= 1000000000
+    ensures(non_neg) result >= 0
+    ensures(le_tx_rem) result <= tx_remaining
+    ensures(le_merchant) result <= merchant_paid
+{
+    if requested <= 0 {
+        return 0;
+    }
+    if tx_remaining <= merchant_paid {
+        if requested > tx_remaining {
+            return tx_remaining;
+        }
+        return requested;
+    }
+    if requested > merchant_paid {
+        return merchant_paid;
+    }
+    return requested;
+}
+
+@intent("Formally verified Vault unlock gate returning 1 iff checking_cents >= 500000 ($5,000.00)")
+@verified
+pub fn vault_unlock_code(checking_cents: Int) -> Int
+    requires(bounds) checking_cents >= 0 && checking_cents <= 1000000000
+    ensures(code_range) result >= 0 && result <= 1
+    ensures(sound_unlock) 500000 * result <= checking_cents
+    ensures(complete_unlock) checking_cents <= 499999 + 1000000000 * result
+{
+    if checking_cents >= 500000 {
+        return 1;
+    }
+    return 0;
+}
+
+@intent("Boolean wrapper around verified vault_unlock_code checking $5,000.00 Vault unlock eligibility")
+pub fn vault_unlock_eligible(checking_cents: Int) -> Bool {
+    if checking_cents < 0 {
+        return false;
+    }
+    if checking_cents > 1000000000 {
+        return true;
+    }
+    return vault_unlock_code(checking_cents) == 1;
+}
+
+test "verified ledger constants and conservation transitions hold across all operations" {
+    assert_eq(start_checking_cents(), 1000);
+    assert_eq(max_net_p2p_cents(), 10000);
+    assert_eq(vault_unlock_cents(), 500000);
+    assert_eq(max_cents(), 1000000000);
+
+    let init = LedgerCents { checking: 1000, savings: 0, merchant_paid: 0, net_p2p_received: 0 };
+    assert_eq(total_cents(init), 1000);
+
+    let s1 = transfer_checking_to_savings(init, 400);
+    assert_eq(s1.checking, 600);
+    assert_eq(s1.savings, 400);
+    assert_eq(total_cents(s1), 1000);
+
+    let s2 = transfer_savings_to_checking(s1, 150);
+    assert_eq(s2.checking, 750);
+    assert_eq(s2.savings, 250);
+    assert_eq(total_cents(s2), 1000);
+
+    let s3 = purchase_from_store(s2, 400);
+    assert_eq(s3.checking, 350);
+    assert_eq(s3.merchant_paid, 400);
+    assert_eq(total_cents(s3), 1000);
+
+    let cl1 = clamp_refund_cents(500000, 400, s3.merchant_paid);
+    assert_eq(cl1, 400);
+    assert_eq(clamp_refund_cents(-50, 400, 400), 0);
+    assert_eq(clamp_refund_cents(250, 400, 100), 100);
+    assert_eq(clamp_refund_cents(150, 400, 400), 150);
+    assert_eq(clamp_refund_cents(200, 300, 250), 200);
+
+    let s4 = apply_refund_to_checking(s3, 150, 400, 0);
+    assert_eq(s4.checking, 500);
+    assert_eq(s4.merchant_paid, 250);
+    assert_eq(total_cents(s4), 1000);
+}
+
+test "verified P2P transfer conserves checking and vault unlock enforces $5,000 threshold" {
+    let alice = LedgerCents { checking: 1000, savings: 0, merchant_paid: 0, net_p2p_received: 0 };
+    let bob = LedgerCents { checking: 1000, savings: 0, merchant_paid: 0, net_p2p_received: 9500 };
+    let pair = apply_p2p_transfer(alice, bob, 500);
+    assert_eq(pair.sender.checking, 500);
+    assert_eq(pair.sender.net_p2p_received, -500);
+    assert_eq(pair.receiver.checking, 1500);
+    assert_eq(pair.receiver.net_p2p_received, 10000);
+    assert_eq(total_cents(pair.sender) + total_cents(pair.receiver), 2000);
+
+    assert_eq(vault_unlock_code(0), 0);
+    assert_eq(vault_unlock_code(11000), 0);
+    assert_eq(vault_unlock_code(499999), 0);
+    assert_eq(vault_unlock_code(500000), 1);
+    assert(!vault_unlock_eligible(-100));
+    assert(!vault_unlock_eligible(1000));
+    assert(!vault_unlock_eligible(499999));
+    assert(vault_unlock_eligible(500000));
+    assert(vault_unlock_eligible(1000000001));
+}

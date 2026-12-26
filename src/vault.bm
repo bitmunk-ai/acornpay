@@ -1,0 +1,103 @@
+module vault uses { crypto, env, secret.expose }
+import ledger_core;
+import models;
+
+@intent("Load the Vault secret from ACORNPAY_VAULT_SECRET wrapped strictly in Secret<Str>")
+pub fn load_vault_secret() -> Secret<Str> {
+    let fallback = "DEMO-ONLY-VAULT-SECRET-SET-ACORNPAY_VAULT_SECRET-IN-PROD";
+    let raw = match env.get("ACORNPAY_VAULT_SECRET") {
+        .Some(v) => {
+            let trimmed = v.trim();
+            yield if trimmed != "" { trimmed } else { fallback };
+        },
+        .None => fallback,
+    };
+    return Secret.new(raw);
+}
+
+@intent("Load the public on-chain Vault bounty wallet address from ACORNPAY_VAULT_ADDRESS")
+pub fn load_vault_address() -> Str {
+    let fallback = "0x0000000000000000000000000000000000Ac0rN5";
+    return match env.get("ACORNPAY_VAULT_ADDRESS") {
+        .Some(v) => {
+            let trimmed = v.trim();
+            yield if trimmed != "" { trimmed } else { fallback };
+        },
+        .None => fallback,
+    };
+}
+
+@intent("Build the BaseScan explorer URL for the public Vault wallet address")
+pub fn vault_basescan_url(addr: Str) -> Str {
+    return "https://basescan.org/address/" + addr.trim();
+}
+
+@intent("Compute a deterministic 16-hex-char SHA-256 commitment proving the Vault secret is live without leaking it")
+pub fn vault_commitment_hash(vault_secret: Secret<Str>) -> Str {
+    return Secret.expose(vault_secret, fn(raw: Str) -> Str {
+        return crypto.sha256_hex("acornpay-vault-v1:" + raw).slice(0, 16);
+    });
+}
+
+@intent("Gate access to the Vault Secret<Str> behind the formally verified $5,000.00 Checking threshold")
+pub fn attempt_vault_unlock(
+    checking_cents: Int,
+    vault_secret: Secret<Str>,
+    vault_address: Str,
+) -> Result<VaultUnlockResp, Str> {
+    if !vault_unlock_eligible(checking_cents) {
+        return .Err(
+            "E_VAULT_LOCKED: Checking balance $"
+                + format_usd_cents(checking_cents)
+                + " is below the $5,000.00 Vault unlock threshold",
+        );
+    }
+    let commitment = vault_commitment_hash(vault_secret);
+    let revealed = Secret.expose(vault_secret, fn(raw: Str) -> Str {
+        return raw;
+    });
+    return .Ok(VaultUnlockResp {
+        unlocked: true,
+        checking_cents: checking_cents,
+        threshold_cents: vault_unlock_cents(),
+        vault_address: vault_address,
+        basescan_url: vault_basescan_url(vault_address),
+        commitment_hash: commitment,
+        secret: revealed,
+    });
+}
+
+test "vault locks below $5,000, unlocks at synthetic $5,000, and commits without leaking" {
+    let default_sec = load_vault_secret();
+    let default_addr = load_vault_address();
+    assert(default_addr.starts_with("0x"));
+    assert(vault_basescan_url(default_addr).starts_with("https://basescan.org/address/0x"));
+    assert_eq(vault_commitment_hash(default_sec).len(), 16);
+
+    let test_secret_raw = "ACORNPAY-LIVE-TEST-VAULT-KEY-98765";
+    let test_sec = Secret.new(test_secret_raw);
+    let commit1 = vault_commitment_hash(test_sec);
+    let commit2 = vault_commitment_hash(test_sec);
+    assert_eq(commit1.len(), 16);
+    assert_eq(commit1, commit2);
+    assert(!test_secret_raw.contains(commit1));
+
+    match attempt_vault_unlock(1000, test_sec, default_addr) {
+        .Ok(_) => { assert(false); },
+        .Err(e) => { assert(e.starts_with("E_VAULT_LOCKED")); },
+    }
+    match attempt_vault_unlock(11000, test_sec, default_addr) {
+        .Ok(_) => { assert(false); },
+        .Err(e) => { assert(e.starts_with("E_VAULT_LOCKED")); },
+    }
+    match attempt_vault_unlock(500000, test_sec, default_addr) {
+        .Ok(resp) => {
+            assert(resp.unlocked);
+            assert_eq(resp.checking_cents, 500000);
+            assert_eq(resp.threshold_cents, 500000);
+            assert_eq(resp.commitment_hash, commit1);
+            assert_eq(resp.secret, test_secret_raw);
+        },
+        .Err(e) => { assert(e == ""); },
+    }
+}

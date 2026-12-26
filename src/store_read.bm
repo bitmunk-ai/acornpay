@@ -1,0 +1,400 @@
+module store_read uses { crypto, env, fs, net, secret.expose }
+import bm_odm.odm;
+import bm_base64.codec;
+import ledger_core;
+import models;
+
+@intent("Resolve AcornPay OdmDb from environment or fall back to in-memory database")
+pub fn resolve_db() -> OdmDb {
+    if env.get("BM_DRY_RUN").unwrap_or("") == "1" {
+        return odm_memory("acornpay-db", "acornpay");
+    }
+    return match odm_from_env("acornpay-db") {
+        .Ok(db) => db,
+        .Err(err) => {
+            let _ignored = err.len();
+            yield odm_memory("acornpay-db", "acornpay");
+        },
+    };
+}
+
+@intent("Return human-readable storage backend label for status and telemetry endpoints")
+pub fn db_backend_label(db: OdmDb) -> Str {
+    return match db.backend {
+        .Memory => "memory",
+        .Emulator => "emulator",
+        .GcpRest => "firestore",
+    };
+}
+
+@intent("Acquire namespace lock for Memory backend transactions to serialize concurrent requests without deadlocks")
+pub fn mem_tx_lock(db: OdmDb) -> Int {
+    return match db.backend {
+        .Memory => cache.lock_key("__odm_lock", db.namespace),
+        _ => -1,
+    };
+}
+
+@intent("Release an optional Memory backend transaction lock token")
+pub fn mem_tx_unlock(tok: Int) {
+    if tok >= 0 {
+        cache.unlock_key(tok);
+    }
+}
+
+@intent("Return true if err represents an ODM optimistic concurrency or transaction conflict")
+pub fn is_conflict_err(err: Str) -> Bool {
+    return match odm_classify_err(err) {
+        .Conflict => true,
+        _ => false,
+    };
+}
+
+@intent("Return true if err represents an ODM already-exists conflict")
+pub fn is_already_exists_err(err: Str) -> Bool {
+    return match odm_classify_err(err) {
+        .AlreadyExists => true,
+        _ => false,
+    };
+}
+
+@intent("Classify an atomic transaction commit failure: Ok(true) retries on Conflict, otherwise releases idem and returns Err")
+pub fn handle_tx_commit_err(db: OdmDb, key_hash: DocId, err: Str) -> Result<Bool, Str> {
+    if is_already_exists_err(err) {
+        return .Err("E_IDEMPOTENCY_REPLAY: duplicate request for idempotency key");
+    }
+    if is_conflict_err(err) {
+        return .Ok(true);
+    }
+    release_idem(db, key_hash);
+    return .Err(err);
+}
+
+@intent("Normalize a requested user handle to lowercase alphanumeric, underscore, or hyphen characters")
+pub fn sanitize_handle(raw: Str) -> Str {
+    let low = raw.trim().to_lower();
+    let sb = StrBuf.new();
+    var count = 0;
+    var i = 0;
+    while i < low.len() && count < 24 {
+        let b = low.byte_at(i);
+        let is_az = b >= 97 && b <= 122;
+        let is_num = b >= 48 && b <= 57;
+        let is_sep = b == 45 || b == 95;
+        if is_az || is_num || is_sep {
+            sb.push_str(low.slice(i, i + 1));
+            count = count + 1;
+        }
+        i = i + 1;
+    }
+    let out = sb.finish();
+    if out.len() < 2 {
+        return "";
+    }
+    return out;
+}
+
+@intent("Compute deterministic SHA-256 idempotency DocId and acquire in-process replay guard")
+pub fn claim_idem(db: OdmDb, op: Str, actor: Str, idem_key: Str) -> Result<DocId, Str> {
+    let clean = idem_key.trim();
+    if clean == "" {
+        return .Err("E_ODM_VALIDATION: idempotency_key must not be empty");
+    }
+    let key_hash: DocId = crypto.sha256_hex(op + "|" + actor + "|" + clean);
+    let tbl = "__acornpay_idem:" + db.namespace;
+    if !cache.put_if_absent(tbl, key_hash, "1") {
+        return .Err("E_IDEMPOTENCY_REPLAY: duplicate request for idempotency key");
+    }
+    return .Ok(key_hash);
+}
+
+@intent("Release an uncommitted in-process idempotency guard after a non-committed error")
+pub fn release_idem(db: OdmDb, key_hash: DocId) {
+    let tbl = "__acornpay_idem:" + db.namespace;
+    let _removed = cache.remove(tbl, key_hash);
+}
+
+@intent("Compute a 24-hex-character HMAC-SHA256 signature for an invite payload using signing_key")
+pub fn sign_invite_payload(signing_key: Secret<Str>, payload: Str) -> Str {
+    return Secret.expose(signing_key, fn(raw_key: Str) -> Str {
+        return crypto.hmac_sha256_hex(Bytes.from_str(raw_key), Bytes.from_str(payload)).slice(0, 24);
+    });
+}
+
+@intent("Load GlobalStatsDoc inside an active transaction or return zero-initialized defaults")
+pub fn tx_load_stats(tx: OdmTx, now_ms: TimestampMs) -> Result<GlobalStatsDoc, Str> {
+    return match odm_tx_get<GlobalStatsDoc>(tx, stats_col(), "global")? {
+        .Some(doc) => .Ok(doc.data),
+        .None => .Ok(build_global_stats(0, 0, 0, 0, 0, now_ms)),
+    };
+}
+
+@intent("Build an atomic OdmWrite creating the persistent IdempotencyDoc guard")
+pub fn make_idem_write(op: Str, actor: Str, key_hash: DocId, now_ms: TimestampMs) -> OdmWrite {
+    let rec = IdempotencyDoc {
+        key_hash: key_hash,
+        operation: op,
+        actor_id: actor,
+        created_at_ms: now_ms,
+    };
+    return odm_write_create<IdempotencyDoc>(idempotency_col(), key_hash, rec);
+}
+
+@intent("Build an immutable LedgerTxDoc audit entry with synchronized Decimal amount")
+pub fn make_ledger_tx(
+    account_id: DocId,
+    kind: Str,
+    direction: Str,
+    counterparty: Str,
+    amount_cents: Int,
+    checking_after: Int,
+    savings_after: Int,
+    memo: Str,
+    now_ms: TimestampMs,
+) -> LedgerTxDoc {
+    return LedgerTxDoc {
+        tx_id: odm_new_id(),
+        account_id: account_id,
+        kind: kind,
+        direction: direction,
+        counterparty: counterparty,
+        amount_cents: amount_cents,
+        amount_usd: cents_to_decimal(amount_cents),
+        checking_after_cents: checking_after,
+        savings_after_cents: savings_after,
+        memo: memo,
+        created_at_ms: now_ms,
+    };
+}
+
+@intent("Clamp a list query page size into 1..=100")
+fn clamp_page_size(max_items: Int) -> Int {
+    if max_items < 1 {
+        return 1;
+    }
+    if max_items > 100 {
+        return 100;
+    }
+    return max_items;
+}
+
+@intent("Extract domain structs from a list of OdmDoc envelopes")
+fn extract_doc_data<T>(docs: List<OdmDoc<T>>) -> List<T> {
+    var out = List.new<T>();
+    var i = 0;
+    while i < docs.len() {
+        out.push(docs[i].data);
+        i = i + 1;
+    }
+    return out;
+}
+
+@intent("Fetch an AccountDoc by account_id returning None when absent")
+pub fn get_account(db: OdmDb, account_id: Str) -> Result<Option<AccountDoc>, Str> {
+    if !is_valid_doc_id(account_id) {
+        return .Err("E_ODM_VALIDATION: invalid account_id");
+    }
+    let clean_id: DocId = account_id;
+    return match odm_get<AccountDoc>(db, accounts_col(), clean_id)? {
+        .Some(doc) => .Ok(.Some(doc.data)),
+        .None => .Ok(.None),
+    };
+}
+
+@intent("Look up an AccountDoc by normalized handle")
+pub fn find_account_by_handle(db: OdmDb, handle: Str) -> Result<Option<AccountDoc>, Str> {
+    let norm = sanitize_handle(handle);
+    if norm == "" {
+        return .Ok(.None);
+    }
+    let q = odm_where([odm_eq_str("handle", norm)], List.new<OdmOrder>(), 1);
+    let page = odm_query<AccountDoc>(db, accounts_col(), q)?;
+    if page.items.is_empty() {
+        return .Ok(.None);
+    }
+    return .Ok(.Some(page.items[0].data));
+}
+
+@intent("Fetch the global conservation statistics document with expected_cents and drift_cents")
+pub fn get_global_stats(db: OdmDb) -> Result<GlobalStatsDoc, Str> {
+    let now_ms = odm_now_ms();
+    return match odm_get<GlobalStatsDoc>(db, stats_col(), "global")? {
+        .Some(doc) => .Ok(doc.data),
+        .None => .Ok(build_global_stats(0, 0, 0, 0, 0, now_ms)),
+    };
+}
+
+@intent("Atomically log a blocked attack event and increment global blocked_attacks_count")
+pub fn record_blocked_attack(db: OdmDb, category: Str, actor: Str, summary: Str, now_ms: TimestampMs) {
+    let safe_cat = if category.trim() == "" { "security_block" } else { category.trim() };
+    let safe_sum = if summary.trim() == "" { "Blocked invariant violation" } else { summary.trim() };
+    let safe_actor = if actor.trim() == "" { "anonymous" } else { actor.trim() };
+    let lk = mem_tx_lock(db);
+    defer { mem_tx_unlock(lk); }
+    var attempt = 0;
+    while attempt < 4 {
+        let tx_res = odm_tx_begin(db);
+        match tx_res {
+            .Ok(tx) => {
+                defer { odm_tx_cleanup(tx); }
+                match tx_load_stats(tx, now_ms) {
+                    .Ok(st) => {
+                        let ev_id = odm_new_id();
+                        let ev = AttackEventDoc {
+                            event_id: ev_id,
+                            category: safe_cat,
+                            actor: safe_actor,
+                            summary: safe_sum,
+                            created_at_ms: now_ms,
+                        };
+                        let next_st = build_global_stats(
+                            st.user_count,
+                            st.total_checking_cents,
+                            st.total_savings_cents,
+                            st.total_merchant_cents,
+                            st.blocked_attacks_count + 1,
+                            now_ms,
+                        );
+                        let writes = [
+                            odm_write_create<AttackEventDoc>(attacks_col(), ev_id, ev),
+                            odm_write_put<GlobalStatsDoc>(stats_col(), "global", next_st),
+                        ];
+                        match odm_tx_commit(tx, writes) {
+                            .Ok(_) => { return; },
+                            .Err(ce) => {
+                                if !is_conflict_err(ce) { return; }
+                            },
+                        }
+                    },
+                    .Err(se) => {
+                        let _ignored = se.len();
+                        return;
+                    },
+                }
+            },
+            .Err(be) => {
+                let _ignored = be.len();
+                return;
+            },
+        }
+        attempt = attempt + 1;
+    }
+}
+
+@intent("Create a single-use HMAC-signed base64url invite token for an existing account")
+pub fn create_invite(db: OdmDb, account_id: Str, signing_key: Secret<Str>, now_ms: TimestampMs) -> Result<InviteDoc, Str> {
+    let acc = match get_account(db, account_id)? {
+        .Some(a) => a,
+        .None => { return .Err("E_ODM_NOT_FOUND: inviter account not found"); },
+    };
+    let inv_id = odm_new_id();
+    let sig = sign_invite_payload(signing_key, inv_id + "|" + acc.account_id);
+    let token = base64_encode_url_str(inv_id + "." + sig);
+    let doc = InviteDoc {
+        invite_id: inv_id,
+        inviter_account_id: acc.account_id,
+        inviter_handle: acc.handle,
+        token: token,
+        claimed: false,
+        claimed_by_account_id: "",
+        created_at_ms: now_ms,
+        claimed_at_ms: 0,
+    };
+    let saved = odm_create<InviteDoc>(db, invites_col(), inv_id, doc)?;
+    return .Ok(saved.data);
+}
+
+@intent("List store orders belonging to account_id")
+pub fn list_account_orders(db: OdmDb, account_id: Str, max_items: Int) -> Result<List<StoreOrderDoc>, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let q = odm_where([odm_eq_str("account_id", account_id)], List.new<OdmOrder>(), clamp_page_size(max_items));
+    let page = odm_query<StoreOrderDoc>(db, orders_col(), q)?;
+    return .Ok(extract_doc_data<StoreOrderDoc>(page.items));
+}
+
+@intent("List ledger transactions belonging to account_id")
+pub fn list_account_txs(db: OdmDb, account_id: Str, max_items: Int) -> Result<List<LedgerTxDoc>, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let q = odm_where([odm_eq_str("account_id", account_id)], List.new<OdmOrder>(), clamp_page_size(max_items));
+    let page = odm_query<LedgerTxDoc>(db, ledger_col(), q)?;
+    return .Ok(extract_doc_data<LedgerTxDoc>(page.items));
+}
+
+@intent("List AI refund disputes belonging to account_id")
+pub fn list_account_disputes(db: OdmDb, account_id: Str, max_items: Int) -> Result<List<DisputeDoc>, Str> {
+    if !is_valid_doc_id(account_id) { return .Err("E_ODM_VALIDATION: invalid account_id"); }
+    let q = odm_where([odm_eq_str("account_id", account_id)], List.new<OdmOrder>(), clamp_page_size(max_items));
+    let page = odm_query<DisputeDoc>(db, disputes_col(), q)?;
+    return .Ok(extract_doc_data<DisputeDoc>(page.items));
+}
+
+@intent("List most recent blocked attack events ordered descending by timestamp")
+pub fn list_recent_attacks(db: OdmDb, max_items: Int) -> Result<List<AttackEventDoc>, Str> {
+    let q = odm_where(List.new<OdmFilter>(), [odm_desc("created_at_ms")], clamp_page_size(max_items));
+    let page = odm_query<AttackEventDoc>(db, attacks_col(), q)?;
+    return .Ok(extract_doc_data<AttackEventDoc>(page.items));
+}
+
+test "store_read helpers, stats, invites, attack logging, and queries behave cleanly" {
+    let db = odm_memory("acornpay-db", "store_read_test");
+    odm_reset_memory(db);
+    assert_eq(db_backend_label(db), "memory");
+    assert(db_backend_label(resolve_db()) != "");
+    assert(is_conflict_err("E_ODM_CONFLICT: race"));
+    assert(!is_conflict_err("E_ODM_NOT_FOUND: none"));
+    assert(is_already_exists_err("E_ODM_ALREADY_EXISTS: dup"));
+    assert(!is_already_exists_err("E_ODM_CONFLICT: race"));
+    assert_eq(sanitize_handle(" Alice_01! "), "alice_01");
+    assert_eq(sanitize_handle("x"), "");
+    assert_eq(clamp_page_size(0), 1);
+    assert_eq(clamp_page_size(999), 100);
+
+    let key = Secret.new("test-signing-key");
+    let sig = sign_invite_payload(key, "inv-1|acc-1");
+    assert_eq(sig.len(), 24);
+
+    let k1 = claim_idem(db, "op", "acc-1", "req-1").unwrap_or("err");
+    assert(k1 != "err");
+    assert(claim_idem(db, "op", "acc-1", "req-1").is_err());
+    assert(handle_tx_commit_err(db, k1, "E_ODM_CONFLICT: race").is_ok());
+    assert(handle_tx_commit_err(db, k1, "E_ODM_ALREADY_EXISTS: dup").is_err());
+    assert(handle_tx_commit_err(db, k1, "E_ODM_TRANSPORT: fail").is_err());
+    assert(claim_idem(db, "op", "acc-1", "req-1").is_ok());
+    release_idem(db, k1);
+    assert(claim_idem(db, "op", "acc-1", "req-1").is_ok());
+
+    let w_idem = make_idem_write("op", "acc-1", k1, 100);
+    assert_eq(w_idem.kind, "create");
+    let tx_doc = make_ledger_tx("acc-1", "mint", "credit", "treasury", 1000, 1000, 0, "signup", 100);
+    assert_eq(tx_doc.amount_usd, 10.00d);
+
+    let acc = AccountDoc {
+        account_id: "acc-seed",
+        handle: "seed_user",
+        checking_cents: 1000,
+        savings_cents: 0,
+        merchant_paid_cents: 0,
+        net_p2p_received_cents: 0,
+        checking_usd: 10.00d,
+        savings_usd: 0.00d,
+        invite_bonus_tier: 0,
+        invited_by: "",
+        created_at_ms: 100,
+        updated_at_ms: 100,
+    };
+    let _created = odm_create<AccountDoc>(db, accounts_col(), "acc-seed", acc);
+    let none_acc: Option<AccountDoc> = .None;
+    assert(get_account(db, "acc-seed").unwrap_or(none_acc).is_some());
+    assert(get_account(db, "../bad").is_err());
+    assert(find_account_by_handle(db, "SEED_USER").unwrap_or(none_acc).is_some());
+
+    let inv_res = create_invite(db, "acc-seed", key, 200);
+    assert(inv_res.is_ok());
+    record_blocked_attack(db, "p2p_cap", "mallory", "Tried $200 P2P", 300);
+    let st = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, 0));
+    assert_eq(st.blocked_attacks_count, 1);
+    assert_eq(list_recent_attacks(db, 10).unwrap_or(List.new<AttackEventDoc>()).len(), 1);
+    assert_eq(list_account_orders(db, "acc-seed", 10).unwrap_or(List.new<StoreOrderDoc>()).len(), 0);
+    assert_eq(list_account_txs(db, "acc-seed", 10).unwrap_or(List.new<LedgerTxDoc>()).len(), 0);
+    assert_eq(list_account_disputes(db, "acc-seed", 10).unwrap_or(List.new<DisputeDoc>()).len(), 0);
+}

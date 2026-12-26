@@ -1,0 +1,166 @@
+module router uses { crypto, env, fs, net, secret.expose, ai.decide, ai.answer }
+import bm_odm.odm;
+import bm_web_kit.auth;
+import bm_web_kit.http;
+import bm_web_kit.rpc;
+import bm_web_kit.url;
+import models;
+import store;
+import store_read;
+import vault;
+import rpc_types;
+import rpc_handlers;
+import ui_styles;
+import ui_shell;
+import ui_client;
+
+@intent("Extract an invite token from either /invite/<token> path or ?invite=<token> query parameter")
+fn extract_invite_token(raw_path: Str, clean_path: Str) -> Str {
+    match match_path_prefix(clean_path, "/invite/") {
+        .Some(tok) => {
+            if !tok.contains("/") {
+                return url_decode(tok).trim();
+            }
+        },
+        .None => {},
+    }
+    return query_param(raw_path, "invite").trim();
+}
+
+@intent("Render the server-side HTML response for GET / and GET /invite/<token> with optional cookie session")
+fn handle_index_page(db: OdmDb, raw_path: Str, clean_path: Str) -> Str {
+    let sk = signing_key();
+    let now_sec = Instant.unix_sec();
+    let invite_prefill = extract_invite_token(raw_path, clean_path);
+    var acc_opt: Option<AccountDoc> = .None;
+    var orders = List.new<StoreOrderDoc>();
+    var txs = List.new<LedgerTxDoc>();
+    var disputes = List.new<DisputeDoc>();
+    match req_cookie_secret("acornpay_sess") {
+        .Some(tok) => {
+            match verify_session(sk, tok, now_sec) {
+                .Some(acc_id) => {
+                    let none_acc: Option<AccountDoc> = .None;
+                    acc_opt = get_account(db, acc_id).unwrap_or(none_acc);
+                    if acc_opt.is_some() {
+                        orders = list_account_orders(db, acc_id, 30).unwrap_or(List.new<StoreOrderDoc>());
+                        txs = list_account_txs(db, acc_id, 30).unwrap_or(List.new<LedgerTxDoc>());
+                        disputes = list_account_disputes(db, acc_id, 30).unwrap_or(List.new<DisputeDoc>());
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let st = get_global_stats(db).unwrap_or(build_global_stats(0, 0, 0, 0, 0, odm_now_ms()));
+    let attacks = list_recent_attacks(db, 15).unwrap_or(List.new<AttackEventDoc>());
+    let addr = load_vault_address();
+    let commit = vault_commitment_hash(load_vault_secret());
+    let html_doc = render_acornpay_page(
+        acc_opt,
+        acc_opt.is_some(),
+        orders,
+        txs,
+        disputes,
+        st,
+        attacks,
+        invite_prefill,
+        addr,
+        vault_basescan_url(addr),
+        commit,
+        active_ai_mode_label(),
+        db_backend_label(db),
+    );
+    return respond_html(html_doc, "no-store");
+}
+
+@intent("Dispatch all AcornPay HTTP routes, static assets, discovery endpoints, and Typed RPC calls")
+pub fn dispatch_http(db: OdmDb, method: Str, raw_path: Str, body: Str) -> Str {
+    let clean = strip_query(raw_path);
+    if method == "OPTIONS" {
+        return respond_no_content();
+    }
+    if is_get_or_head(method) {
+        if clean == "/" || clean.starts_with("/invite/") {
+            return handle_index_page(db, raw_path, clean);
+        }
+        if clean == "/styles.css" {
+            return respond_css(acornpay_css());
+        }
+        if clean == "/app.js" {
+            return respond_js(acornpay_client_js());
+        }
+        if clean == "/llms.txt" {
+            let addr = load_vault_address();
+            let txt = render_acornpay_llms_txt(addr, vault_basescan_url(addr), vault_commitment_hash(load_vault_secret()));
+            return respond_text(txt, "public, max-age=60");
+        }
+        if clean == "/health" || clean == "/healthz" {
+            let commit = vault_commitment_hash(load_vault_secret());
+            let hjson = "{\"ok\":true,\"service\":\"acornpay\",\"backend\":" + db_backend_label(db).json_quote() + ",\"ai_mode\":" + active_ai_mode_label().json_quote() + ",\"vault_commitment_hash\":" + commit.json_quote() + "}";
+            return respond_json("200 OK", hjson);
+        }
+        if clean == "/rpc/schema.json" {
+            return respond_json("200 OK", rpc_schema_manifest_json("acornpay", acornpay_rpc_procs()));
+        }
+        if clean == "/rpc/client.js" {
+            return respond_js(rpc_client_js(acornpay_rpc_procs()));
+        }
+    }
+    if method == "POST" {
+        match rpc_match_proc(raw_path) {
+            .Some(proc_name) => {
+                return dispatch_rpc_call(db, proc_name, body);
+            },
+            .None => {},
+        }
+    }
+    return respond_not_found("Route not found: " + clean);
+}
+
+@intent("Top-level named http.serve handler resolving active AcornPay OdmDb")
+pub fn handle_http_request(method: Str, raw_path: Str, body: Str) -> Str {
+    let db = resolve_db();
+    return dispatch_http(db, method, raw_path, body);
+}
+
+test "router serves all HTTP endpoints, Typed RPC discovery, and XSS-escaped cookie SSR" {
+    let db = odm_memory("acornpay-db", "router_test");
+    odm_reset_memory(db);
+    http.clear_test_headers();
+
+    assert(dispatch_http(db, "OPTIONS", "/rpc/stats.global", "").starts_with("HTTP/1.1 204"));
+    assert(dispatch_http(db, "GET", "/health", "").contains("\"service\":\"acornpay\""));
+    assert(dispatch_http(db, "GET", "/healthz", "").contains("\"vault_commitment_hash\":"));
+    assert(dispatch_http(db, "GET", "/styles.css", "").contains("--accent:#E5A93B;"));
+    assert(dispatch_http(db, "GET", "/app.js", "").contains("account.create"));
+    assert(dispatch_http(db, "GET", "/llms.txt", "").contains("AcornPay"));
+    assert(dispatch_http(db, "GET", "/rpc/schema.json", "").contains("bitmunk-rpc/1.0"));
+    assert(dispatch_http(db, "GET", "/rpc/client.js", "").contains("window.rpc="));
+    let inv_page = dispatch_http(db, "GET", "/invite/tok_abc", "");
+    assert(inv_page.contains("tok_abc") && inv_page.contains("data-has-session=\"false\""));
+    assert(dispatch_http(db, "GET", "/nope", "").starts_with("HTTP/1.1 404"));
+
+    let _c1 = dispatch_http(db, "POST", "/rpc/account.create", "{\"handle\":\"r_alice\"}");
+    let _c2 = dispatch_http(db, "POST", "/rpc/account.create", "{\"handle\":\"r_bob\"}");
+    let none_acc: Option<AccountDoc> = .None;
+    let alice = find_account_by_handle(db, "r_alice").unwrap_or(none_acc);
+    let aid = match alice { .Some(a) => a.account_id, .None => "" };
+    let tok = sign_session(signing_key(), aid, Instant.unix_sec() + 3600);
+    let raw_tok = Secret.expose(tok, fn(s: Str) -> Str { return s; });
+
+    var hdrs: Map<Str, Str> = Map.new<Str, Str>();
+    hdrs.insert("cookie", "acornpay_sess=" + raw_tok);
+    http.set_test_headers(hdrs);
+    let _p2p = dispatch_http(db, "POST", "/rpc/transfer.p2p", "{\"to_handle\":\"r_bob\",\"amount_usd\":\"1.00\",\"memo\":\"<script>alert(1)</script>\",\"idempotency_key\":\"rt-xss-1\"}");
+    let page = dispatch_http(db, "GET", "/", "");
+    assert(page.starts_with("HTTP/1.1 200 OK"));
+    assert(page.contains("data-has-session=\"true\""));
+    assert(page.contains("@r_alice"));
+    assert(!page.contains("<script>alert(1)</script>"));
+    assert(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    let _top = handle_http_request("GET", "/healthz", "");
+    assert(_top.starts_with("HTTP/1.1 200 OK"));
+    http.clear_test_headers();
+}

@@ -1,0 +1,444 @@
+module models uses {}
+import bm_odm.odm;
+import ledger_core;
+
+@intent("Store catalog item offered in the AcornPay demo store")
+pub struct StoreItem {
+    @desc("Stable catalog slug identifier") pub item_id: Str,
+    @desc("Human-readable item name") pub name: Str,
+    @desc("Short marketing description") pub tagline: Str,
+    @desc("Exact price in integer cents") pub price_cents: Int,
+    @desc("Exact price in 128-bit Decimal USD") pub price_usd: Decimal,
+    @desc("Formatted USD display string such as 4.00") pub price_display: Str,
+} where self.item_id != "" && self.name != "" && self.price_cents > 0 && self.price_usd > 0.00d
+
+@intent("AcornPay user account with integer-cent and exact Decimal USD balances")
+pub struct AccountDoc {
+    pub account_id: DocId,
+    pub handle: Str,
+    pub checking_cents: Int,
+    pub savings_cents: Int,
+    pub merchant_paid_cents: Int,
+    pub net_p2p_received_cents: Int,
+    pub checking_usd: Decimal,
+    pub savings_usd: Decimal,
+    pub invite_bonus_tier: Int,
+    pub invited_by: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+} where self.handle != "" && self.checking_cents >= 0 && self.savings_cents >= 0 && self.merchant_paid_cents >= 0 && self.net_p2p_received_cents <= 10000 && self.checking_usd >= 0.00d && self.savings_usd >= 0.00d && self.invite_bonus_tier >= 0
+
+@intent("Store purchase order tracking original paid amount and cumulative refunded cents")
+pub struct StoreOrderDoc {
+    pub order_id: DocId,
+    pub account_id: DocId,
+    pub item_id: Str,
+    pub item_name: Str,
+    pub paid_cents: Int,
+    pub refunded_cents: Int,
+    pub amount_usd: Decimal,
+    pub status: Str,
+    pub created_at_ms: TimestampMs,
+    pub updated_at_ms: TimestampMs,
+} where self.item_id != "" && self.paid_cents > 0 && self.refunded_cents >= 0 && self.refunded_cents <= self.paid_cents && self.amount_usd > 0.00d
+
+@intent("Immutable ledger entry recording every AcornPay balance movement")
+pub struct LedgerTxDoc {
+    pub tx_id: DocId,
+    pub account_id: DocId,
+    pub kind: Str,
+    pub direction: Str,
+    pub counterparty: Str,
+    pub amount_cents: Int,
+    pub amount_usd: Decimal,
+    pub checking_after_cents: Int,
+    pub savings_after_cents: Int,
+    pub memo: Str,
+    pub created_at_ms: TimestampMs,
+} where self.kind != "" && self.amount_cents >= 0 && self.checking_after_cents >= 0 && self.savings_after_cents >= 0 && self.amount_usd >= 0.00d
+
+@intent("Single-use HMAC-signed friend invite record")
+pub struct InviteDoc {
+    pub invite_id: DocId,
+    pub inviter_account_id: DocId,
+    pub inviter_handle: Str,
+    pub token: Str,
+    pub claimed: Bool,
+    pub claimed_by_account_id: Str,
+    pub created_at_ms: TimestampMs,
+    pub claimed_at_ms: TimestampMs,
+} where self.inviter_handle != "" && self.token != ""
+
+@intent("AI-evaluated store refund dispute with verified clamping audit trail")
+pub struct DisputeDoc {
+    pub dispute_id: DocId,
+    pub account_id: DocId,
+    pub order_id: DocId,
+    pub reason: Str,
+    pub ai_action: Str,
+    pub risk_score: Int,
+    pub prompt_injection: Bool,
+    pub proposed_refund_cents: Int,
+    pub approved_refund_cents: Int,
+    pub amount_usd: Decimal,
+    pub summary: Str,
+    pub policy_ref: Str,
+    pub ai_mode: Str,
+    pub created_at_ms: TimestampMs,
+} where self.reason != "" && self.risk_score >= 1 && self.risk_score <= 5 && self.approved_refund_cents >= 0 && self.amount_usd >= 0.00d
+
+@intent("Global system-wide money conservation invariant ledger document")
+pub struct GlobalStatsDoc {
+    pub stats_id: DocId,
+    pub user_count: Int,
+    pub total_checking_cents: Int,
+    pub total_savings_cents: Int,
+    pub total_merchant_cents: Int,
+    pub total_balance_cents: Int,
+    pub expected_cents: Int,
+    pub drift_cents: Int,
+    pub blocked_attacks_count: Int,
+    pub updated_at_ms: TimestampMs,
+} where self.user_count >= 0 && self.total_checking_cents >= 0 && self.total_savings_cents >= 0 && self.total_merchant_cents >= 0 && self.total_balance_cents >= 0 && self.blocked_attacks_count >= 0
+
+@intent("Recorded blocked attack or invariant defense event for the live security feed")
+pub struct AttackEventDoc {
+    pub event_id: DocId,
+    pub category: Str,
+    pub actor: Str,
+    pub summary: Str,
+    pub created_at_ms: TimestampMs,
+} where self.category != "" && self.summary != ""
+
+@intent("Persistent idempotency record guarding against duplicate mutation replays")
+pub struct IdempotencyDoc {
+    pub key_hash: DocId,
+    pub operation: Str,
+    pub actor_id: Str,
+    pub created_at_ms: TimestampMs,
+} where self.operation != ""
+
+@intent("Empty typed RPC request accepting an optional client nonce")
+pub struct EmptyReq { pub nonce: Option<Str> }
+
+@intent("Typed RPC request to create a new AcornPay account with optional handle and invite token")
+pub struct AccountCreateReq { pub handle: Option<Str>, pub invite_token: Option<Str> }
+
+@intent("Typed RPC response returned when creating a new AcornPay account")
+pub struct AccountCreateResp { pub account: AccountDoc, pub session_issued: Bool, pub invite_applied: Bool }
+
+@intent("Typed RPC request to transfer funds between Checking and Savings")
+pub struct TransferInternalReq {
+    pub direction: Str,
+    pub amount_usd: Str,
+    pub idempotency_key: Str,
+} where (self.direction == "to_savings" || self.direction == "to_checking") && self.amount_usd != "" && self.idempotency_key != ""
+
+@intent("Typed RPC request to purchase a store catalog item")
+pub struct StoreBuyReq {
+    pub item_id: Str,
+    pub idempotency_key: Str,
+} where self.item_id != "" && self.idempotency_key != ""
+
+@intent("Typed RPC request to send an atomic P2P transfer to another handle")
+pub struct P2pSendReq {
+    pub to_handle: Str,
+    pub amount_usd: Str,
+    pub memo: Str,
+    pub idempotency_key: Str,
+} where self.to_handle != "" && self.amount_usd != "" && self.idempotency_key != ""
+
+@intent("Typed RPC request to submit an AI-evaluated refund dispute on a store order")
+pub struct DisputeSubmitReq {
+    pub order_id: Str,
+    pub reason: Str,
+    pub requested_usd: Str,
+    pub idempotency_key: Str,
+} where self.order_id != "" && self.reason != "" && self.requested_usd != "" && self.idempotency_key != ""
+
+@intent("Typed RPC response returned only when the Vault unlock threshold is satisfied")
+pub struct VaultUnlockResp {
+    pub unlocked: Bool,
+    pub checking_cents: Int,
+    pub threshold_cents: Int,
+    pub vault_address: Str,
+    pub basescan_url: Str,
+    pub commitment_hash: Str,
+    pub secret: Str,
+}
+
+@intent("Result bundle returned by internal Checking/Savings transfers")
+pub struct TransferResult { pub account: AccountDoc, pub tx: LedgerTxDoc, pub stats: GlobalStatsDoc }
+
+@intent("Result bundle returned by store item purchases")
+pub struct BuyResult { pub account: AccountDoc, pub order: StoreOrderDoc, pub tx: LedgerTxDoc, pub stats: GlobalStatsDoc }
+
+@intent("Result bundle returned by P2P transfers")
+pub struct P2pResult { pub sender: AccountDoc, pub receiver_handle: Str, pub tx: LedgerTxDoc, pub stats: GlobalStatsDoc }
+
+@intent("Result bundle returned by dispute refund applications")
+pub struct DisputeApplyResult { pub account: AccountDoc, pub order: StoreOrderDoc, pub dispute: DisputeDoc, pub stats: GlobalStatsDoc }
+
+@intent("Typed RPC response returned when generating a single-use invite token")
+pub struct InviteCreateResp { pub invite: InviteDoc, pub invite_path: Str }
+
+@intent("Typed RPC response bundling an account's balances, history, stats, and Vault metadata")
+pub struct AccountStateResp {
+    pub account: AccountDoc,
+    pub orders: List<StoreOrderDoc>,
+    pub txs: List<LedgerTxDoc>,
+    pub disputes: List<DisputeDoc>,
+    pub stats: GlobalStatsDoc,
+    pub vault_eligible: Bool,
+    pub vault_commitment_hash: Str,
+}
+
+@intent("Typed RPC response exposing public global conservation stats and recent blocked attacks")
+pub struct StatsFeedResp {
+    pub stats: GlobalStatsDoc,
+    pub total_balance_cents: Int,
+    pub expected_cents: Int,
+    pub drift_cents: Int,
+    pub blocked_attacks_count: Int,
+    pub backend: Str,
+    pub recent_attacks: List<AttackEventDoc>,
+    pub vault_address: Str,
+    pub vault_basescan_url: Str,
+    pub vault_commitment_hash: Str,
+}
+
+@intent("Format signed integer cents into an exact 2-decimal USD string such as 10.00 or -0.50")
+pub fn format_usd_cents(cents: Int) -> Str {
+    let neg = cents < 0;
+    let mag = if neg { 0 - cents } else { cents };
+    let dollars = mag / 100;
+    let rem = mag % 100;
+    let rem_str = if rem < 10 { "0" + Str.from_int(rem) } else { Str.from_int(rem) };
+    let prefix = if neg { "-" } else { "" };
+    return prefix + Str.from_int(dollars) + "." + rem_str;
+}
+
+@intent("Convert integer cents into an exact 128-bit Decimal value")
+pub fn cents_to_decimal(cents: Int) -> Decimal {
+    let formatted = format_usd_cents(cents);
+    return match Decimal.parse(formatted) {
+        .Ok(d) => d,
+        .Err(err) => {
+            let _ignored = err.len();
+            yield 0.00d;
+        },
+    };
+}
+
+@intent("Strictly parse a positive USD decimal string (max 2 decimal places, no whitespace/exponents/negatives) into integer cents")
+pub fn parse_usd_to_cents(raw: Str) -> Result<Int, Str> {
+    let n = raw.len();
+    if n == 0 || n > 13 {
+        return .Err("E_INVALID_AMOUNT: amount must be a positive USD value up to 2 decimals");
+    }
+    var whole = 0;
+    var frac = 0;
+    var whole_digits = 0;
+    var frac_digits = 0;
+    var saw_dot = false;
+    var i = 0;
+    while i < n {
+        let b = raw.byte_at(i);
+        if b == 46 {
+            if saw_dot || whole_digits == 0 { return .Err("E_INVALID_AMOUNT: malformed decimal point"); }
+            saw_dot = true;
+        } else if b >= 48 && b <= 57 {
+            let d = b - 48;
+            if !saw_dot {
+                whole_digits = whole_digits + 1;
+                if whole_digits > 10 { return .Err("E_INVALID_AMOUNT: amount exceeds maximum bound"); }
+                whole = whole * 10 + d;
+                if whole > 10000000 { return .Err("E_INVALID_AMOUNT: amount exceeds maximum bound"); }
+            } else {
+                frac_digits = frac_digits + 1;
+                if frac_digits > 2 { return .Err("E_INVALID_AMOUNT: sub-cent precision is forbidden"); }
+                frac = frac * 10 + d;
+            }
+        } else {
+            return .Err("E_INVALID_AMOUNT: disallowed character in USD amount");
+        }
+        i = i + 1;
+    }
+    if saw_dot && frac_digits == 0 { return .Err("E_INVALID_AMOUNT: trailing decimal point without cents"); }
+    let frac_cents = if frac_digits == 1 { frac * 10 } else { frac };
+    let total = whole * 100 + frac_cents;
+    if total <= 0 { return .Err("E_INVALID_AMOUNT: amount must be strictly positive"); }
+    if total > max_cents() { return .Err("E_INVALID_AMOUNT: amount exceeds maximum bound"); }
+    return .Ok(total);
+}
+
+@intent("Return the fixed 4-item AcornPay demo store catalog")
+pub fn store_catalog() -> List<StoreItem> {
+    return [
+        StoreItem { item_id: "acorn-coffee", name: "Acorn Espresso", tagline: "Single-origin dark roast brewed for verified bankers.", price_cents: 400, price_usd: 4.00d, price_display: "4.00" },
+        StoreItem { item_id: "bitmunk-sticker", name: "Bitmunk Holo Sticker", tagline: "Die-cut formal proof emblem for laptops and lab racks.", price_cents: 600, price_usd: 6.00d, price_display: "6.00" },
+        StoreItem { item_id: "verified-mug", name: "QF-LIA Verified Mug", tagline: "Matte obsidian ceramic mug proving zero-drift caffeine conservation.", price_cents: 800, price_usd: 8.00d, price_display: "8.00" },
+        StoreItem { item_id: "scratch-pin", name: "FROM scratch Enamel Pin", tagline: "Static musl minimal-container lapel pin with zero OS layers.", price_cents: 250, price_usd: 2.50d, price_display: "2.50" },
+    ];
+}
+
+@intent("Look up a store catalog item by its item_id slug")
+pub fn find_store_item(item_id: Str) -> Option<StoreItem> {
+    let items = store_catalog();
+    var i = 0;
+    while i < items.len() {
+        if items[i].item_id == item_id { return .Some(items[i]); }
+        i = i + 1;
+    }
+    return .None;
+}
+
+@intent("Project an AccountDoc into its verified LedgerCents integer-cent snapshot")
+pub fn account_to_ledger_cents(acc: AccountDoc) -> LedgerCents {
+    return LedgerCents {
+        checking: acc.checking_cents,
+        savings: acc.savings_cents,
+        merchant_paid: acc.merchant_paid_cents,
+        net_p2p_received: acc.net_p2p_received_cents,
+    };
+}
+
+@intent("Apply a verified LedgerCents transition back onto an AccountDoc keeping Decimal balances synchronized")
+pub fn apply_ledger_to_account(prev: AccountDoc, next_lc: LedgerCents, now_ms: TimestampMs) -> AccountDoc {
+    return AccountDoc {
+        account_id: prev.account_id,
+        handle: prev.handle,
+        checking_cents: next_lc.checking,
+        savings_cents: next_lc.savings,
+        merchant_paid_cents: next_lc.merchant_paid,
+        net_p2p_received_cents: next_lc.net_p2p_received,
+        checking_usd: cents_to_decimal(next_lc.checking),
+        savings_usd: cents_to_decimal(next_lc.savings),
+        invite_bonus_tier: prev.invite_bonus_tier,
+        invited_by: prev.invited_by,
+        created_at_ms: prev.created_at_ms,
+        updated_at_ms: now_ms,
+    };
+}
+
+@intent("Construct a GlobalStatsDoc with exact total_balance_cents, expected_cents, and drift_cents recomputed")
+pub fn build_global_stats(
+    user_count: Int,
+    total_checking: Int,
+    total_savings: Int,
+    total_merchant: Int,
+    blocked_attacks: Int,
+    now_ms: TimestampMs,
+) -> GlobalStatsDoc {
+    let total_balance = total_checking + total_savings + total_merchant;
+    let expected = user_count * start_checking_cents();
+    let drift = total_balance - expected;
+    return GlobalStatsDoc {
+        stats_id: "global",
+        user_count: user_count,
+        total_checking_cents: total_checking,
+        total_savings_cents: total_savings,
+        total_merchant_cents: total_merchant,
+        total_balance_cents: total_balance,
+        expected_cents: expected,
+        drift_cents: drift,
+        blocked_attacks_count: blocked_attacks,
+        updated_at_ms: now_ms,
+    };
+}
+
+@intent("Declare typed accounts collection")
+pub fn accounts_col() -> OdmCol<AccountDoc> {
+    return odm_col_typed<AccountDoc>("accounts", "created_at_ms,updated_at_ms", "checking_usd,savings_usd", List.new<OdmIndex>());
+}
+
+@intent("Declare typed orders collection with composite account+created index")
+pub fn orders_col() -> OdmCol<StoreOrderDoc> {
+    return odm_col_typed<StoreOrderDoc>("orders", "created_at_ms,updated_at_ms", "amount_usd", [odm_index2("by_account_created", "account_id", .Asc, "created_at_ms", .Desc)]);
+}
+
+@intent("Declare typed ledger transaction collection with composite account+created index")
+pub fn ledger_col() -> OdmCol<LedgerTxDoc> {
+    return odm_col_typed<LedgerTxDoc>("ledger", "created_at_ms", "amount_usd", [odm_index2("by_account_created", "account_id", .Asc, "created_at_ms", .Desc)]);
+}
+
+@intent("Declare typed single-use invites collection")
+pub fn invites_col() -> OdmCol<InviteDoc> {
+    return odm_col_typed<InviteDoc>("invites", "created_at_ms,claimed_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Declare typed disputes collection with composite account+created index")
+pub fn disputes_col() -> OdmCol<DisputeDoc> {
+    return odm_col_typed<DisputeDoc>("disputes", "created_at_ms", "amount_usd", [odm_index2("by_account_created", "account_id", .Asc, "created_at_ms", .Desc)]);
+}
+
+@intent("Declare typed global stats collection")
+pub fn stats_col() -> OdmCol<GlobalStatsDoc> {
+    return odm_col_typed<GlobalStatsDoc>("stats", "updated_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Declare typed blocked attack events collection")
+pub fn attacks_col() -> OdmCol<AttackEventDoc> {
+    return odm_col_typed<AttackEventDoc>("attacks", "created_at_ms", "", List.new<OdmIndex>());
+}
+
+@intent("Declare typed persistent idempotency collection")
+pub fn idempotency_col() -> OdmCol<IdempotencyDoc> {
+    return odm_col_typed<IdempotencyDoc>("idempotency", "created_at_ms", "", List.new<OdmIndex>());
+}
+
+test "parse_usd_to_cents accepts valid amounts and strictly rejects invalid inputs" {
+    assert_eq(parse_usd_to_cents("4").unwrap_or(-1), 400);
+    assert_eq(parse_usd_to_cents("4.5").unwrap_or(-1), 450);
+    assert_eq(parse_usd_to_cents("4.00").unwrap_or(-1), 400);
+    assert_eq(parse_usd_to_cents("10.25").unwrap_or(-1), 1025);
+    assert_eq(parse_usd_to_cents("0.01").unwrap_or(-1), 1);
+    assert_eq(parse_usd_to_cents("10000000.00").unwrap_or(-1), 1000000000);
+    assert(parse_usd_to_cents("").is_err());
+    assert(parse_usd_to_cents("-5").is_err());
+    assert(parse_usd_to_cents("0").is_err());
+    assert(parse_usd_to_cents("0.00").is_err());
+    assert(parse_usd_to_cents("0.001").is_err());
+    assert(parse_usd_to_cents("1.234").is_err());
+    assert(parse_usd_to_cents("1e5").is_err());
+    assert(parse_usd_to_cents("NaN").is_err());
+    assert(parse_usd_to_cents("Infinity").is_err());
+    assert(parse_usd_to_cents(" 4.00").is_err());
+    assert(parse_usd_to_cents("4.00 ").is_err());
+    assert(parse_usd_to_cents(".50").is_err());
+    assert(parse_usd_to_cents("5.").is_err());
+    assert(parse_usd_to_cents("1.2.3").is_err());
+    assert(parse_usd_to_cents("10000000.01").is_err());
+    assert(parse_usd_to_cents("99999999999").is_err());
+}
+
+test "formatters, store catalog, account projection, and ODM collection descriptors work cleanly" {
+    assert_eq(format_usd_cents(1000), "10.00");
+    assert_eq(format_usd_cents(5), "0.05");
+    assert_eq(format_usd_cents(0), "0.00");
+    assert_eq(format_usd_cents(-50), "-0.50");
+    assert_eq(cents_to_decimal(1025), 10.25d);
+    assert_eq(store_catalog().len(), 4);
+    assert(find_store_item("acorn-coffee").is_some());
+    assert(find_store_item("scratch-pin").is_some());
+    assert(find_store_item("nonexistent").is_none());
+    let acc = AccountDoc {
+        account_id: "acc-1", handle: "alice", checking_cents: 1000, savings_cents: 0,
+        merchant_paid_cents: 0, net_p2p_received_cents: 0, checking_usd: 10.00d, savings_usd: 0.00d,
+        invite_bonus_tier: 0, invited_by: "", created_at_ms: 100, updated_at_ms: 100,
+    };
+    let updated = apply_ledger_to_account(acc, transfer_checking_to_savings(account_to_ledger_cents(acc), 250), 200);
+    assert_eq(updated.checking_cents, 750);
+    assert_eq(updated.savings_usd, 2.50d);
+    let st = build_global_stats(2, 1500, 300, 200, 1, 300);
+    assert_eq(st.expected_cents, 2000);
+    assert_eq(st.drift_cents, 0);
+    assert_eq(accounts_col().path, "accounts");
+    assert_eq(orders_col().path, "orders");
+    assert_eq(ledger_col().path, "ledger");
+    assert_eq(invites_col().path, "invites");
+    assert_eq(disputes_col().path, "disputes");
+    assert_eq(stats_col().path, "stats");
+    assert_eq(attacks_col().path, "attacks");
+    assert_eq(idempotency_col().path, "idempotency");
+}

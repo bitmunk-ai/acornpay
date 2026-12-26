@@ -1,0 +1,143 @@
+module rpc_types uses {}
+import bm_web_kit.rpc;
+import models;
+
+@intent("Typed RPC response returned by account.create including one-time session token")
+pub struct AccountCreateOut {
+    pub account_id: Str,
+    pub handle: Str,
+    pub session_token: Str,
+    pub checking_cents: Int,
+    pub savings_cents: Int,
+    pub merchant_paid_cents: Int,
+    pub net_p2p_received_cents: Int,
+    pub checking_usd: Decimal,
+    pub savings_usd: Decimal,
+    pub invite_url: Str,
+    pub rate_limit_tier: Int,
+    pub invite_applied: Bool,
+}
+
+@intent("Typed RPC response returned by account.me bundling account balances, history, catalog, and vault bounds")
+pub struct AccountMeOut {
+    pub account: AccountDoc,
+    pub orders: List<StoreOrderDoc>,
+    pub recent_txs: List<LedgerTxDoc>,
+    pub recent_disputes: List<DisputeDoc>,
+    pub store_catalog: List<StoreItem>,
+    pub invite_url: Str,
+    pub p2p_cap_cents: Int,
+    pub vault_threshold_cents: Int,
+    pub vault_commitment_hash: Str,
+}
+
+@intent("Typed RPC response returned by stats.global exposing conservation invariants and blocked attacks")
+pub struct StatsGlobalOut {
+    pub user_count: Int,
+    pub total_checking_cents: Int,
+    pub total_savings_cents: Int,
+    pub total_merchant_cents: Int,
+    pub total_balance_cents: Int,
+    pub expected_cents: Int,
+    pub drift_cents: Int,
+    pub total_usd: Str,
+    pub expected_usd: Str,
+    pub drift_usd: Str,
+    pub blocked_attacks_count: Int,
+    pub recent_attacks: List<AttackEventDoc>,
+    pub vault_address: Str,
+    pub basescan_url: Str,
+    pub vault_commitment_hash: Str,
+    pub backend: Str,
+}
+
+@intent("Typed RPC response returned by transfer.internal")
+pub struct TransferInternalOut {
+    pub account: AccountDoc,
+    pub tx_id: Str,
+    pub amount_cents: Int,
+}
+
+@intent("Typed RPC response returned by store.buy including top-level order_id")
+pub struct StoreBuyOut {
+    pub account: AccountDoc,
+    pub order: StoreOrderDoc,
+    pub order_id: Str,
+    pub tx_id: Str,
+}
+
+@intent("Typed RPC response returned by transfer.p2p")
+pub struct P2pSendOut {
+    pub account: AccountDoc,
+    pub receiver_handle: Str,
+    pub tx_id: Str,
+    pub amount_cents: Int,
+}
+
+@intent("Typed RPC response returned by invite.create")
+pub struct InviteCreateOut {
+    pub invite_token: Str,
+    pub invite_url: Str,
+    pub share_copy: Str,
+}
+
+@intent("Typed RPC response returned by dispute.submit with top-level verdict fields and full audit trail")
+pub struct DisputeSubmitOut {
+    pub action: Str,
+    pub risk_score: Int,
+    pub prompt_injection: Bool,
+    pub refunded_cents: Int,
+    pub summary: Str,
+    pub policy_ref: Str,
+    pub ai_mode: Str,
+    pub dispute: DisputeDoc,
+    pub account: AccountDoc,
+    pub order: StoreOrderDoc,
+}
+
+@intent("Typed RPC response returned by audit.proof exposing verified functions and capability ceilings")
+pub struct AuditProofOut {
+    pub verified_functions: List<Str>,
+    pub invariants: List<Str>,
+    pub allow_uses_manifest: List<Str>,
+    pub vault_commitment_hash: Str,
+    pub vault_address: Str,
+    pub basescan_url: Str,
+    pub ai_mode: Str,
+    pub db_backend: Str,
+}
+
+@intent("Return all 10 AcornPay Typed RPC procedure descriptors with compile-time JSON Schemas")
+pub fn acornpay_rpc_procs() -> List<RpcProc> {
+    return [
+        rpc_proc("account.create", "Mint a new $10.00 AcornPay account and issue HMAC session credentials", false, Json.schema<AccountCreateReq>(), Json.schema<AccountCreateOut>()),
+        rpc_proc("account.me", "Fetch authenticated account state, orders, ledger transactions, disputes, and store catalog", true, Json.schema<EmptyReq>(), Json.schema<AccountMeOut>()),
+        rpc_proc("stats.global", "Read public global conservation invariants, drift meter, and recent blocked attacks", false, Json.schema<EmptyReq>(), Json.schema<StatsGlobalOut>()),
+        rpc_proc("transfer.internal", "Atomically move funds between Checking and Savings with @verified conservation", true, Json.schema<TransferInternalReq>(), Json.schema<TransferInternalOut>()),
+        rpc_proc("store.buy", "Purchase a demo Acorn Store item from Checking creating a refundable order", true, Json.schema<StoreBuyReq>(), Json.schema<StoreBuyOut>()),
+        rpc_proc("transfer.p2p", "Execute an atomic P2P transfer enforcing the $100.00 net incoming P2P cap", true, Json.schema<P2pSendReq>(), Json.schema<P2pSendOut>()),
+        rpc_proc("invite.create", "Generate a single-use HMAC-signed viral friend invite link", true, Json.schema<EmptyReq>(), Json.schema<InviteCreateOut>()),
+        rpc_proc("dispute.submit", "Submit a store order refund dispute evaluated by decide<T>/answer<T> and verified clamping", true, Json.schema<DisputeSubmitReq>(), Json.schema<DisputeSubmitOut>()),
+        rpc_proc("vault.unlock", "Attempt to unlock the $5,000.00 real USDC Vault secret (requires Checking >= 500000 cents)", true, Json.schema<EmptyReq>(), Json.schema<VaultUnlockResp>()),
+        rpc_proc("audit.proof", "Inspect formally verified functions, invariants, capability ceilings, and Vault commitment", false, Json.schema<EmptyReq>(), Json.schema<AuditProofOut>()),
+    ];
+}
+
+test "acornpay_rpc_procs registers all 10 typed RPC procedures with valid schemas" {
+    let procs = acornpay_rpc_procs();
+    assert_eq(procs.len(), 10);
+    let manifest = rpc_schema_manifest_json("acornpay", procs);
+    assert(manifest.contains("\"protocol\":\"bitmunk-rpc/1.0\""));
+    assert(manifest.contains("\"account.create\""));
+    assert(manifest.contains("\"account.me\""));
+    assert(manifest.contains("\"stats.global\""));
+    assert(manifest.contains("\"transfer.internal\""));
+    assert(manifest.contains("\"store.buy\""));
+    assert(manifest.contains("\"transfer.p2p\""));
+    assert(manifest.contains("\"invite.create\""));
+    assert(manifest.contains("\"dispute.submit\""));
+    assert(manifest.contains("\"vault.unlock\""));
+    assert(manifest.contains("\"audit.proof\""));
+    let js = rpc_client_js(procs);
+    assert(js.contains("window.rpc="));
+}
